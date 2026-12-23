@@ -7,6 +7,8 @@ kind：
   weekdays  time="HH:MM"                  周一到周五
   weekly    time="HH:MM" days=["mon",..]  每周这几天
   interval  minutes=N（至少 1）            每隔 N 分钟
+  claude    session="标题里的字"           等一个 Claude Code 对话停下来（做完了、在等人点确认、断了）时跑，不按时间。
+                                          调度线程每次都用代码看它的状态，不调 Claude；说出口了就删，没说（只是歇口气）就接着等它下次停下
 服务没开着的时候错过的任务，下次启动后补跑一次（重复任务只补一次）。
 """
 import json
@@ -16,12 +18,14 @@ import uuid
 from datetime import datetime, timedelta
 
 from config import DATA
+from skills import claude_log
 
 FILE = DATA / "tasks.json"
-KINDS = ("once", "daily", "weekdays", "weekly", "interval")
+KINDS = ("once", "daily", "weekdays", "weekly", "interval", "claude")
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 MIN_INTERVAL = 1  # 调度线程 15 秒查一次，1 分钟是最细的
 MAX_TASKS = 50
+SETTLE = 10  # kind=claude：停下来这么多秒还没接着动，才算真停了（两步之间的空当不算）
 _lock = threading.Lock()
 FMT = "%Y-%m-%d %H:%M"
 
@@ -84,12 +88,15 @@ def next_run(t: dict, after: datetime) -> datetime | None:
 def describe(t: dict) -> str:
     k = t["kind"]
     when = {"once": lambda: t["at"], "daily": lambda: f"每天 {t['time']}", "weekdays": lambda: f"工作日 {t['time']}",
-            "weekly": lambda: f"每周{'、'.join(t['days'])} {t['time']}", "interval": lambda: f"每 {t['minutes']} 分钟"}[k]()
+            "weekly": lambda: f"每周{'、'.join(t['days'])} {t['time']}", "interval": lambda: f"每 {t['minutes']} 分钟",
+            "claude": lambda: f"等 Claude Code 对话「{t['title']}」停下来"}[k]()
+    if k == "claude":
+        return f"#{t['id']} {when}：{t['what']}"
     return f"#{t['id']} {when}：{t['what']}（下次 {t.get('next_run') or '无'}）"
 
 
 def add(what: str, kind: str, at: str = "", time_: str = "", days=None, minutes: int = 0, now: datetime | None = None,
-        in_minutes: float = 0, channel: str = "") -> str:
+        in_minutes: float = 0, channel: str = "", session: str = "") -> str:
     """in_minutes：kind=once 时"多少分钟后"，由这里按现在的时间算（模型自己算时刻会算错，实测把 03:47 的"一分钟后"算成 03:46）。
     channel="phone"：对方在手机上让设的，到点只回手机（记在任务的 from 上）。"""
     now = now or datetime.now()
@@ -101,6 +108,12 @@ def add(what: str, kind: str, at: str = "", time_: str = "", days=None, minutes:
     t = {"id": uuid.uuid4().hex[:6], "what": what[:500], "kind": kind, "created": now.strftime(FMT)}
     if channel == "phone":
         t["from"] = "phone"
+    if kind == "claude":
+        p = claude_log.find(session)
+        if p is None:
+            return f"没找到标题里有「{session}」的 Claude Code 对话，先 claude_sessions list 看看。"
+        t.update(session=p.stem, title=claude_log.title(p), busy=claude_log.busy(p.stem))
+        return _put(t) + ("" if t["busy"] else "\n（它现在就停着：要等它再动起来、又停下时才会叫你。想知道现在的结果，直接 claude_sessions read。）")
     try:
         if kind == "once" and in_minutes and float(in_minutes) > 0:
             when = (now + timedelta(minutes=float(in_minutes), seconds=30)).replace(second=0, microsecond=0)  # 四舍五入到分钟
@@ -126,6 +139,10 @@ def add(what: str, kind: str, at: str = "", time_: str = "", days=None, minutes:
     if nr is None:
         return f"{t['at']} 已经过去了，换个时间吧。"
     t["next_run"] = nr.strftime(FMT)
+    return _put(t)
+
+
+def _put(t: dict) -> str:
     with _lock:
         tasks = _load()
         if len(tasks) >= MAX_TASKS:
@@ -138,7 +155,13 @@ def add(what: str, kind: str, at: str = "", time_: str = "", days=None, minutes:
 def listing() -> str:
     with _lock:
         tasks = _load()
-    return "\n".join(describe(t) for t in sorted(tasks, key=lambda t: t["next_run"])) or "现在没有定时任务。"
+    return "\n".join(describe(t) for t in sorted(tasks, key=lambda t: t.get("next_run", ""))) or "现在没有定时任务。"
+
+
+def watching() -> bool:
+    """有没有在隔一阵看一次、在等某个对话停下的任务，或者还没到点的一次性任务（"等它好了叫你"已经有着落了）。"""
+    with _lock:
+        return any(t["kind"] == "interval" or t["kind"] in ("once", "claude") and t["id"] not in _inflight for t in _load())
 
 
 def cancel(task_id: str) -> str:
@@ -152,14 +175,30 @@ def cancel(task_id: str) -> str:
     return f"已取消 #{task_id}。"
 
 
+def _settled(t: dict, now: datetime) -> bool:
+    """kind=claude：等的那个对话是不是从"在做"变成停下、停稳了。状态记在任务上（busy / stopped）。"""
+    if claude_log.busy(t["session"]):
+        t["busy"] = True
+        t.pop("stopped", None)
+    elif t["busy"] and "stopped" not in t:
+        t["stopped"] = now.isoformat(timespec="seconds")
+    return "stopped" in t and (now - datetime.fromisoformat(t["stopped"])).total_seconds() >= SETTLE
+
+
 def pop_due(now: datetime | None = None) -> list[tuple[dict, int]]:
     """取出到点的任务并排好下一次。返回 [(任务, 晚了几分钟)]。"""
     now = now or datetime.now()
     due = []
     with _lock:
         tasks = _load()
-        keep = []
+        keep, before = [], json.dumps(tasks)
         for t in tasks:
+            if t["kind"] == "claude":
+                keep.append(t)  # 和一次性任务一样：说出口了（done）才删
+                if _settled(t, now) and t["id"] not in _inflight:
+                    _inflight.add(t["id"])
+                    due.append((dict(t), 0))
+                continue
             nr = datetime.strptime(t["next_run"], FMT)
             if nr > now:
                 keep.append(t)
@@ -177,25 +216,35 @@ def pop_due(now: datetime | None = None) -> list[tuple[dict, int]]:
             if nxt is not None:
                 t["next_run"] = nxt.strftime(FMT)
                 keep.append(t)
-        if due:
+        if due or json.dumps(keep) != before:
             _save(keep)
     return due
 
 
-def done(task_id: str) -> None:
-    """一次性任务做完了（提醒已经说出口，或者已经用通知告诉对方）：这时才从文件里删。重复任务不用管。"""
+def done(task_id: str, said: bool = True) -> None:
+    """一次性任务做完了（提醒已经说出口，或者已经用通知告诉对方）：这时才从文件里删。重复任务不用管。
+    said=False：她看了觉得没什么要说的。等对话停下的任务（claude）这时留着，等它再动起来、下次停下。"""
     with _lock:
         _inflight.discard(task_id)
         tasks = _load()
-        keep = [t for t in tasks if not (t["id"] == task_id and t["kind"] == "once")]
-        if len(keep) != len(tasks):
+        keep = [t for t in tasks if not (t["id"] == task_id and (t["kind"] == "once" or t["kind"] == "claude" and said))]
+        for t in keep:
+            if t["id"] == task_id and t["kind"] == "claude":
+                t["busy"] = False
+                t.pop("stopped", None)
+        if keep != tasks or any(t["id"] == task_id and t["kind"] == "claude" for t in keep):
             _save(keep)
 
 
 def prompt(t: dict, late: int) -> str:
     """到点时交给大脑的话。说清楚这是她自己之前设的任务，不是用户刚说的。"""
+    if t.get("kind") == "claude":
+        return (f"【定时任务 #{t['id']}，是你之前替对方设的，不是对方刚说的话】你在等的 Claude Code 对话「{t['title']}」刚才停下来了。你当时记的：{t['what']}\n"
+                f"现在 claude_sessions read（session 写 {t['session'][:8]}）看它停在哪、最后说了什么，用一两句话告诉对方：做完了就说结果，在等对方点确认、回答问题就说清在等什么，断了也要说。\n"
+                "要是它只是在等自己后台的东西跑完、还会自己接着做，就只回复「（不打扰）」：对方不会收到，它下次停下时你还会被叫到。说出口了这个任务就结束，不用 cancel_task。")
     late_note = f"（服务没开着，晚了 {late} 分钟）" if late >= 5 else ""
     return (f"【定时任务 #{t['id']}，是你之前替对方设的，不是对方刚说的话{late_note}】{t['what']}\n"
             "现在去做；做完用一两句话告诉对方。只是提醒的话，就像女朋友那样自然地提醒一句。\n"
             "要是这次是去看看、盯着什么，看到的和你上次告诉对方的一样、没有新情况，就只回复「（不打扰）」：对方不会收到，也就不会被同一句话吵好几遍。"
-            "提醒对方做事的任务不能这样，到点就要说。")
+            "提醒对方做事的任务不能这样，到点就要说。"
+            + (f"\n要是这个任务是在等一件事发生：等到了就告诉对方，然后 cancel_task {t['id']}，别一直跑下去。" if t.get("kind") == "interval" else ""))

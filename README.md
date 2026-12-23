@@ -37,17 +37,22 @@ do things on your computer — with a code-enforced safety layer for anything ir
   `./monika.sh report` shows what she did on her own each day, which step failed and what it cost.
 - **"Say–do" consistency check**: at the end of each turn the code checks that what she said she did ("noted it",
   "I'll remind you") matches the tools she actually called, and gives her one chance to fix it.
+- **Keeps an eye on Claude Code for you**: ask her to watch a Claude Code session and she tells you as soon as it stops —
+  finished, waiting for your approval, or died. Local code polls the session logs (read-only), so waiting costs nothing.
 - **Personal tools she can extend herself**: a ledger (CSV), self-made record tables, saved scripts, scheduled tasks,
   long-running jobs with progress.
 - **Particle avatar window** (Electron + WebGL): a figure made of many small uneven dots, sampled from a character
   sheet or motion videos; lip-sync, blinking, mood-tinted colour and tremble. A placeholder sheet is included — bring
   your own character (see `avatar/app/tools/`).
-- **Phone**: a Telegram bot paired to a single private chat (text, voice, photos).
+- **Phone**: a Telegram bot paired to a single private chat (text, voice, photos); replies stream in as she writes, with a stop button.
+- **Other models**: Claude is the default and what the prompts are tuned for; any OpenAI-compatible endpoint also works, with presets
+  for DeepSeek, OpenAI, Gemini, OpenRouter and Ollama (only DeepSeek has been tested with a real key).
+  `./monika.sh check` tells you what a model can and can't do for her.
 - **Encrypted off-site backup** of memory to your own private git repo (gpg AES-256, deterministic tarball).
 
 ## Requirements
 
-Linux with Wayland + **Hyprland** + PipeWire (screen/window tools assume Hyprland), Python 3.12+, an Anthropic API key.
+Linux with Wayland + **Hyprland** + PipeWire (screen/window tools assume Hyprland), Python 3.12+, an Anthropic API key (or another provider's, see `.env.example`).
 Optional: Groq key (speech recognition), MiniMax or Doubao key (nicer TTS), Electron (avatar), Chrome/Chromium (her browser),
 Telegram bot token, `bwrap` (bubblewrap, sandbox for her shell commands — strongly recommended).
 System packages are listed at the bottom of `assistant/requirements.txt`.
@@ -75,7 +80,7 @@ must never screenshot in `assistant/screen_blocklist.txt`.
 ```bash
 cd assistant
 .venv/bin/python dev/offline_test.py   # offline: fake Claude client, fake hyprctl/ydotool/wtype, temp dirs
-.venv/bin/python dev/eval.py           # 34 behaviour evals against the real API with a fake computer (~$0.1)
+.venv/bin/python dev/eval.py           # 49 behaviour evals against the real API with a fake computer (~$0.5)
 ./monika.sh report                     # what she did on her own today, and whether it worked (reads logs only)
 ```
 
@@ -138,7 +143,8 @@ Monika 是一个跑在你自己 Linux 桌面上的 AI 伴侣兼助理，大脑�
 - 键鼠：ydotool + wtype（中文走剪贴板粘贴），点击坐标只认 2 分钟内的截图。
 - 桌面程序走无障碍树（AT-SPI）读写：不经过屏幕和键鼠，**锁屏时也能用**。
 - 她有自己的 Chrome（独立资料目录，CDP 控制），网页读成带编号的文字，按编号点、填。
-- 能读 Claude Code 的对话记录，告诉你哪个任务做到哪了、在等你确认什么（只读）。
+- 能读 Claude Code 的对话记录，告诉你哪个任务做到哪了、在等你确认什么（只读）。让她盯着某个对话，它一停下（做完了、等你点确认、断了）她就来叫你；
+  等的时候由本机代码看，不花钱。
 
 **安全由代码把关，不靠提示词**
 - 发出去、付钱、删除、提交、改设置、安装这类收不回来的事，代码拦下来，在客户端弹确认，你点了才做。
@@ -169,13 +175,16 @@ Monika 是一个跑在你自己 Linux 桌面上的 AI 伴侣兼助理，大脑�
 - 三种大小，最小化是一个平面的点阵圆。
 - 仓库里自带一个占位的抽象人形，换成你自己的角色见 `avatar/app/tools/`。
 
-**手机**：Telegram 机器人，配对后只认你一个私聊，能发文字、语音、图片。
+**手机**：Telegram 机器人，配对后只认你一个私聊，能发文字、语音、图片；她边想边说，字就边出来，可以点按钮让她停下。
+
+**换别家的模型**：默认用 Claude，提示词也是照 Claude 调的；也能走 OpenAI 兼容接口，预设有 DeepSeek、OpenAI、Gemini、OpenRouter、Ollama
+（只有 DeepSeek 用真 key 试过）。填好 `.env` 后跑 `./monika.sh check`，看这个模型能不能说话、调工具、看图、按格式出 JSON。
 
 **异地备份**：记忆和数据确定性打包 → gpg AES-256 加密 → 推到你自己的私有 git 仓库；可以解到空目录里检查。
 
 ### 需要什么
 - Linux：Wayland + **Hyprland** + PipeWire（窗口、截图相关的功能按 Hyprland 写的）。
-- Python 3.12+、Anthropic API key（必需）；Groq key（语音识别，可选）；MiniMax 或豆包 key（更好听的朗读，可选）；`bwrap`（命令沙箱，强烈建议装）。
+- Python 3.12+、Anthropic API key（必需；用别家模型就填那一家的，见 `.env.example`）；Groq key（语音识别，可选）；MiniMax 或豆包 key（更好听的朗读，可选）；`bwrap`（命令沙箱，强烈建议装）。
 - 形象窗口要 Electron，她的浏览器要 Chrome/Chromium，读桌面程序要系统 Python 的 `python-gobject` 和 `at-spi2-core`。
   完整的系统包清单在 `assistant/requirements.txt` 末尾。
 
@@ -199,7 +208,7 @@ cp .env.example .env          # 至少填 ANTHROPIC_API_KEY；要说话再填 GR
 ```bash
 cd assistant
 .venv/bin/python dev/offline_test.py   # 离线测试：假的 Claude、假的 hyprctl/ydotool/wtype，全部写临时目录，不花钱
-.venv/bin/python dev/eval.py           # 评测：34 个任务，调真实接口 + 假电脑，一遍约 0.1 美元
+.venv/bin/python dev/eval.py           # 评测：49 个任务，调真实接口 + 假电脑，一遍约 0.5 美元
 ./monika.sh report                     # 自主行为日报：她今天自己做了什么、成没成（只读日志）
 ```
 

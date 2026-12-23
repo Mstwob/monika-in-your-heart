@@ -126,9 +126,8 @@ def _connect(host: str, fresh: bool = False) -> http.client.HTTPSConnection:
     if not c:
         conn = http.client.HTTPSConnection(host, timeout=20)
         conn.connect()
-        c = _conns[host] = [conn, 0.0]
-    c[1] = time.time()
-    return c[0]
+        c = _conns[host] = [conn, time.time()]
+    return c[0]  # 时刻由真发过请求的地方更新：光是预热没有来往，算进去会把对面早关了的连接当成还热着
 
 
 def keep_post(req: urllib.request.Request) -> tuple[int, bytes]:

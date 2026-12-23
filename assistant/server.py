@@ -249,6 +249,8 @@ class Monika(VoiceSession):
         """大脑的事件：转发给客户端；语音这轮还要把流式文字按句送去朗读。"""
         if type == "delta" and data.get("text", "").strip():
             self._mark("Claude 首字")
+        if type == "state" and self.speaker is not None and (self.origin == "proactive" or self._speaking_turn()):
+            voice.warm(stt=False)  # 这轮的话会念出来：趁她在想，把到朗读的连接建好（现建要多等两秒多）
         if self.origin == "proactive" and type in ("delta", "message_end", "state", "interrupted"):
             return  # 她可能决定不打扰：等整句出来再决定发不发
         if self.task_turn and type in ("delta", "message_end", "interrupted"):
@@ -447,7 +449,7 @@ class Monika(VoiceSession):
                 tasks.done(t["id"])  # 已经用通知告诉对方了
                 continue
             # 这轮结束（说出口了，或者出错时把原话发成了通知）才把一次性任务从文件里删掉
-            self.submit(tasks.prompt(t, late), "task", phone=t.get("from") == "phone").add_done_callback(lambda _f, i=t["id"]: tasks.done(i))
+            self.submit(tasks.prompt(t, late), "task", phone=t.get("from") == "phone").add_done_callback(lambda f, i=t["id"]: tasks.done(i, said=bool(f.result())))
             n += 1
         return n
 
@@ -616,7 +618,6 @@ class Monika(VoiceSession):
                     if kind == "listen":
                         self.listen_now()
                     elif kind == "say" and str(data.get("text", "")).strip():
-                        voice.warm_tts()
                         self.brain.warm()
                         self.submit(str(data["text"]).strip(), "client")
                     elif kind == "confirm":

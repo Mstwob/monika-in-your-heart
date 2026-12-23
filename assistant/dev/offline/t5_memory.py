@@ -126,7 +126,7 @@ _saved = (L.pick_mic, L.set_mic_volume, V.EchoCancel, L.Mic, L.transcribe, V.war
 L.pick_mic, L.set_mic_volume, L.Mic, V.headphones = (lambda: None), (lambda src=None: None), _HKMic, (lambda: False)
 V.EchoCancel = lambda: NS(start=lambda: False, stop=lambda: None)
 L.transcribe = lambda audio, wake=False: (_hk_tr.append(wake), "帮我看看天气")[1]
-V.warm = V.warm_tts = lambda: None
+V.warm = V.warm_tts = lambda **k: None
 _hks = FakeSpeaker(); _hks.sounded_since = lambda t: False
 hk = S.Monika(brain=B.Brain(client=Fake([resp([text("好的。")], "end_turn")])), speaker=_hks)
 hk.emit = lambda t, **d: None

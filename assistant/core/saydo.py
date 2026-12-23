@@ -28,6 +28,11 @@ CHECKS = [
      "这一轮没有用 my_wants 记成你自己要做的事（也没设定时任务），以后不会有人提醒你去做"),
     ("done", re.compile(r"(我|帮你|给你)(已经)?(帮你|给你)?(把[^。！？!?\n]{0,20})?(发|删|关|改|存|装|打开|设|建)(好|掉|出去|上|开)?了"), None,
      "这一轮没有一次成功的动手操作（只看了看、查了查，或者动手的那步没成）"),
+    # "渲完有消息我再叫你""要是它停下来等你拍板，我再告诉你"：答应的是等一件事发生，不是到某个时刻
+    ("watch", re.compile(r"(?:(?:要是|如果)?它[^。！？!?\n]{0,30}?我(?:再|就|马上)"
+                         r"|(?:等(?!你)|有(?!空|时间)|一旦|[好完了])[^。！？!?\n]{0,30}?(?:再|就|马上|立刻|第一时间))[^，,。！？!?\n]{0,4}"
+                         r"(?:(?:告诉|叫|喊|提醒|通知)你|[跟和]你(?:说|讲))(?!了|过|实话)"), REMIND_TOOLS,
+     "没有设 schedule_task 去盯（等 Claude Code 的对话用 kind=claude，别的用 interval 隔几分钟看一次）：这一轮说完你就看不见了，到时候不会有人叫对方"),
 ]
 
 MARK = "〔程序核对：你说的和你做的对不上〕"
@@ -44,14 +49,15 @@ def _sentences(text: str):
             yield s
 
 
-def claims(text: str, used: set[str]) -> list[tuple[str, str, str]]:
-    """她说了、但这一轮没做的：[(名字, 那句话, 提示)]。used：这一轮成功调用过的工具名（失败、被拒的不在里面）。"""
+def claims(text: str, used: set[str], watched: bool = False) -> list[tuple[str, str, str]]:
+    """她说了、但这一轮没做的：[(名字, 那句话, 提示)]。used：这一轮成功调用过的工具名（失败、被拒的不在里面）。
+    watched：已经有定时任务在盯着了（或者这轮是她自己想开口：不为它新开一个循环）："有动静再叫你"不用再设一个。"""
     out, seen = [], set()
     for s in _sentences(re.sub(r"〔[^〕]{0,40}〕", "", text)):
         if s.endswith(("？", "?")) or re.search(r"吗|要不要|好不好|需不需要|可以吗|行不行", s):
             continue
         for name, pat, need, hint in CHECKS:
-            if name in seen:
+            if name in seen or name == "watch" and watched:
                 continue
             m = pat.search(s)
             if not m or _NEG.search(s[max(0, m.start() - 3):m.start()]):
@@ -61,8 +67,8 @@ def claims(text: str, used: set[str]) -> list[tuple[str, str, str]]:
             before = s[:m.start()]
             if _IF.search(before):
                 continue  # "要是你想让我提醒你…"是问对方要不要，不是答应了
-            if _OTHER.search(re.split(r"[，,；;：:]", before)[-1] + m.group(0)):
-                continue  # "到点会响铃提醒你"说的是网站、软件，不是她
+            if name != "watch" and _OTHER.search(re.split(r"[，,；;：:]", before)[-1] + m.group(0)):
+                continue  # "到点会响铃提醒你"说的是网站、软件，不是她（watch 等的本来就是「它」，不看这条）
             ok = bool(used - LOOK_ONLY) if need is None else bool(used & need)
             if not ok:
                 out.append((name, s[:60], hint))

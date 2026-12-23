@@ -10,9 +10,9 @@ DATA = Path(os.environ.get("MONIKA_DATA") or Path.home() / ".local/share/monika"
 BROWSER_PROFILE = Path(os.environ.get("MONIKA_BROWSER_PROFILE") or DATA / "chrome")
 
 
-def load_env(path: Path = BASE / ".env") -> None:
+def load_env(path: Path = Path(os.environ.get("MONIKA_ENV") or BASE / ".env")) -> None:
     """读取项目里的 .env（KEY=VALUE）。.env 里填了的值优先于终端环境变量，
-    这样终端里残留的旧 key 不会把它盖掉。"""
+    这样终端里残留的旧 key 不会把它盖掉。环境变量 MONIKA_ENV 可以换一份配置文件读（离线测试指向空文件：不受 .env 里选了哪家模型影响）。"""
     if not path.exists():
         return
     for line in path.read_text(encoding="utf-8").splitlines():
@@ -27,7 +27,18 @@ def load_env(path: Path = BASE / ".env") -> None:
 
 load_env()
 
-MODEL = os.environ.get("VA_MODEL", "claude-haiku-5-5")
+# 用哪家的模型：默认 Anthropic 的 Claude。MONIKA_LLM=deepseek / openai / gemini…（core/providers.py 里有预设的）或者自己填
+# MONIKA_LLM_BASE_URL，就走 OpenAI 兼容接口（core/llm.py）。这时 MONIKA_LLM_MODEL 是那家的模型名（预设里有默认的），
+# 下面几个分工（MODEL / CHAT_MODEL / PLAN_MODEL / 整理记忆）没单独填的都用它。
+from core import providers  # noqa: E402  （纯数据，不引用别的模块）
+
+LLM, LLM_PRESET = providers.pick(os.environ.get("MONIKA_LLM", ""), os.environ.get("MONIKA_LLM_BASE_URL", ""))
+if os.environ.get("MONIKA_LLM", "").strip().lower() not in ("", "claude", "anthropic", LLM):
+    raise SystemExit(f"MONIKA_LLM={os.environ['MONIKA_LLM']} 不认识。有预设的：{'、'.join(providers.PRESETS)}；别的家请填 MONIKA_LLM_BASE_URL。")
+LLM_BASE = (os.environ.get("MONIKA_LLM_BASE_URL") or LLM_PRESET.get("base", "")).rstrip("/")
+COMPAT = bool(LLM_BASE)
+LLM_MODEL = os.environ.get("MONIKA_LLM_MODEL") or LLM_PRESET.get("model", "")
+MODEL = os.environ.get("VA_MODEL") or (LLM_MODEL if COMPAT else "claude-haiku-5-5")
 WHISPER_MODEL = os.environ.get("VA_WHISPER", "base")  # 本地唤醒检测用的模型（没下载好就依次试 base、tiny、small 里有的；都没有就走 Groq）
 GROQ_MODEL = os.environ.get("VA_GROQ_MODEL", "whisper-large-v3-turbo")  # 实测 6 句：turbo 错 2 字、large-v3 错 1 字；但 large-v3 在几乎没声音的片段上编出过"MING PAO CANADA"，所以还用 turbo
 VOICE = os.environ.get("VA_VOICE", "zh-CN-XiaoxiaoNeural")
@@ -73,7 +84,7 @@ WAKE_UPLOADS = int(os.environ.get("MONIKA_WAKE_UPLOADS", "20"))  # 没有本地�
 TTS_AUTO_EMOTION = os.environ.get("MONIKA_TTS_AUTO_EMOTION", "1") != "0"  # 朗读时按句子内容带语气（只对豆包生效）
 SESSION_IDLE_RESET = 120  # 停聊多久算"这段对话结束了"：之后整理记忆、写日记
 # 闲聊用的模型（操作电脑、定时任务仍用 MODEL）。MONIKA_CHAT_MODEL=off 就全部用 MODEL。
-CHAT_MODEL = os.environ.get("MONIKA_CHAT_MODEL", "claude-sonnet-5-5")
+CHAT_MODEL = os.environ.get("MONIKA_CHAT_MODEL") or (MODEL if COMPAT else "claude-sonnet-5-5")
 if CHAT_MODEL.lower() in ("off", "same", "none"):
     CHAT_MODEL = MODEL
 # 要动手（操作电脑、跑命令、设任务）的轮次，动手前带着思考重新想一遍用的模型。默认和闲聊模型一样；

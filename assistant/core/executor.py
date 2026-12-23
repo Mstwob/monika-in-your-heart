@@ -178,11 +178,14 @@ def add_note(out, note: str):
 
 
 def run_tool(name: str, args: dict, confirm: Callable[[str], bool], emit: Callable, cancel=None, info: dict | None = None,
-             channel: str = ""):
+             channel: str = "", quiet: bool = False):
     """执行一个工具，返回给 Claude 的结果（字符串，截图时是图文列表），并记操作日志。
     info：调用方给一个字典，这里填上 failed（这一步没成），用来当场提醒她别原样重试、别说成做好了。
-    channel="phone"：这一轮是对方在手机上发的（设定时任务时记下来，到点回手机）。"""
+    channel="phone"：这一轮是对方在手机上发的（设定时任务时记下来，到点回手机）。
+    quiet：这一轮是她自己做事，对方没叫她：浏览器用不出窗口、不出声的那个。"""
     extra: dict = {"channel": channel} if channel else {}
+    if quiet:
+        extra["quiet"] = True
     if name == "run_shell":
         extra["risky"] = is_risky(args)
     try:
@@ -297,10 +300,10 @@ def _t_scroll(args, confirm, emit, extra, cancel=None, name="scroll"):
 
 
 def _t_schedule_task(args, confirm, emit, extra, cancel=None, name="schedule_task"):
-    emit("tool", name=name, detail=f"{args.get('kind')} {args.get('at') or args.get('time') or args.get('minutes') or ''}：{args.get('what', '')}")
+    emit("tool", name=name, detail=f"{args.get('kind')} {args.get('at') or args.get('time') or args.get('minutes') or args.get('session') or ''}：{args.get('what', '')}")
     out = tasks.add(args.get("what", ""), args.get("kind", ""), args.get("at", ""), args.get("time", ""),
                     args.get("days"), args.get("minutes", 0) or 0, in_minutes=args.get("in_minutes") or 0,
-                    channel=extra.get("channel", ""))
+                    channel=extra.get("channel", ""), session=args.get("session") or "")
     return out if out.startswith("已设好") else "没做成：" + out  # 参数不对的报错也要算没成（说到做到、别说成设好了）
 
 
@@ -311,7 +314,8 @@ def _t_list_tasks(args, confirm, emit, extra, cancel=None, name="list_tasks"):
 
 def _t_browser(args, confirm, emit, extra, cancel=None, name="browser"):
     emit("tool", name=name, detail=f"{args.get('action', '')} {args.get('url') or args.get('text') or args.get('id') or ''}".strip())
-    computer.restore_own_browser()  # 刚才为了点别的窗口收起过她的 Chrome：要用了就放回来
+    if not extra.get("quiet"):
+        computer.restore_own_browser()  # 刚才为了点别的窗口收起过她的 Chrome：要用了就放回来
     return browser.tool(args, confirm, cancel, extra)
 
 

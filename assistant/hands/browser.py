@@ -11,12 +11,16 @@
 
 安全：网页内容只是资料（和截图一样，交给模型时写明）；标题或网址命中读屏黑名单的页面不读不操作；
 密码框不让她输入、内容不读出来；点"发送/提交/付款/删除"这类按钮代码强制确认。
+
+有两个：CHROME 是对方看得到的那个窗口（对方让她开网页、放东西）；QUIET 是她自己做事时用的（轮次 self：逛网、找歌），
+没有窗口、没有声音、那轮一结束就关。以前两种都用 CHROME，她发歌之前打开视频页看一眼，电脑上就突然弹出窗口放起来。
 """
 import fcntl
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import threading
 import time
@@ -26,6 +30,7 @@ import config
 from perception import screen
 
 PROFILE = config.BROWSER_PROFILE
+QUIET_PROFILE = config.RUNTIME / "chrome-quiet"   # 同一个资料目录不能两个 Chrome 一起用；这个里面没有对方的登录
 CHROMES = ("google-chrome-stable", "google-chrome", "chromium", "chromium-browser", "brave", "microsoft-edge-stable")
 HEADLESS = os.environ.get("MONIKA_BROWSER_HEADLESS") == "1"   # 测试用：不出窗口
 ENABLED = os.environ.get("MONIKA_BROWSER", "1") != "0"
@@ -105,7 +110,8 @@ class Gone(RuntimeError):
 class Chrome:
     """一个用管道连着的 Chrome。所有调用都从工作线程来（串行），另有一个读线程收回答。"""
 
-    def __init__(self):
+    def __init__(self, quiet: bool = False):
+        self.quiet = quiet       # 不出窗口、不出声
         self.proc = None
         self.w = self.r = None
         self.lock = threading.Lock()
@@ -123,18 +129,19 @@ class Chrome:
         exe = next((p for n in CHROMES if (p := shutil.which(n))), None)
         if not exe:
             raise RuntimeError("这台电脑上没找到 Chrome / Chromium")
-        PROFILE.mkdir(parents=True, exist_ok=True)
-        PROFILE.chmod(0o700)   # 里面有登录状态
+        profile = QUIET_PROFILE if self.quiet else PROFILE
+        profile.mkdir(parents=True, exist_ok=True)
+        profile.chmod(0o700)   # 里面有登录状态
         to_r, to_w = os.pipe()       # 我们写 → Chrome 从 3 读
         from_r, from_w = os.pipe()   # Chrome 往 4 写 → 我们读
         # 换成 10 以上的编号：bash 里要把它们接到 3 和 4 上，本来就是 3、4 的话会互相盖掉
         c_in, c_out = fcntl.fcntl(to_r, fcntl.F_DUPFD, 10), fcntl.fcntl(from_w, fcntl.F_DUPFD, 10)
         os.close(to_r)
         os.close(from_w)
-        args = [exe, f"--user-data-dir={PROFILE}", "--remote-debugging-pipe", "--no-first-run", "--no-default-browser-check",
+        args = [exe, f"--user-data-dir={profile}", "--remote-debugging-pipe", "--no-first-run", "--no-default-browser-check",
                 "--disable-features=Translate", "--class=monika-chrome"]
-        if HEADLESS:
-            args += ["--headless=new", "--window-size=1280,900"]
+        if HEADLESS or self.quiet:
+            args += ["--headless=new", "--window-size=1280,900", "--mute-audio"]
         args.append("about:blank")
         try:
             self.proc = subprocess.Popen(["bash", "-c", f'exec "$@" 3<&{c_in} 4>&{c_out}', "bash", *args], pass_fds=(c_in, c_out),
@@ -161,6 +168,11 @@ class Chrome:
             time.sleep(0.2)
 
     def stop(self) -> None:
+        if self.quiet and self.alive():   # 没有要留的东西，直接结束：对方一开口就要接话，不能等它慢慢退
+            try:
+                os.killpg(self.proc.pid, signal.SIGKILL)   # start 时开了新会话，进程组就是它自己那一串
+            except OSError:
+                pass
         for f in (self.w, self.r):
             try:
                 f and f.close()   # 管道一关 Chrome 自己退出
@@ -319,6 +331,7 @@ class Chrome:
 
 
 CHROME = Chrome()
+QUIET = Chrome(quiet=True)
 
 
 def blocked(title: str, url: str) -> str:
@@ -333,32 +346,32 @@ def blocked(title: str, url: str) -> str:
 
 
 def tool(args: dict, confirm=None, cancel=None, extra: dict | None = None) -> str:
-    """工具 browser 的入口。confirm：风险动作问对方的回调；extra：操作日志里要多记的东西。"""
+    """工具 browser 的入口。confirm：风险动作问对方的回调；extra：操作日志里要多记的东西，quiet=True 表示用不出窗口、不出声的那个。"""
     extra = {} if extra is None else extra
+    c = QUIET if extra.get("quiet") else CHROME
     act = str(args.get("action") or "")
     if not ENABLED:
         return "没做成：她自己的浏览器被关掉了（MONIKA_BROWSER=0）。浏览器里的事用 look_screen + click 做。"
     if act not in ACTIONS:
         return f"没做成：action 只能是 {' / '.join(ACTIONS)}"
     try:
-        return _tool(act, args, confirm, cancel, extra)
+        return _tool(c, act, args, confirm, cancel, extra)
     except Gone:
-        CHROME.stop()
+        c.stop()
         return "没做成：浏览器窗口没了（被关掉了？）。再调一次 browser open 会重新打开。"
     except RuntimeError as e:
         return f"没做成：{e}"
 
 
-def _settle(cancel) -> None:
+def _settle(c: Chrome, cancel) -> None:
     if cancel is not None:
         cancel.wait(SETTLE)
     else:
         time.sleep(SETTLE)
-    CHROME.wait_load(cancel=cancel)
+    c.wait_load(cancel=cancel)
 
 
-def _tool(act, args, confirm, cancel, extra) -> str:
-    c = CHROME
+def _tool(c: Chrome, act, args, confirm, cancel, extra) -> str:
     if act == "open":
         url = str(args.get("url") or "").strip()
         if not url:
@@ -374,7 +387,7 @@ def _tool(act, args, confirm, cancel, extra) -> str:
             r = c.send("Page.navigate", {"url": url})
             if r.get("errorText"):
                 return f"没做成：打不开 {url}（{r['errorText']}）"
-        _settle(cancel)
+        _settle(c, cancel)
         return c.read()
     c.ensure()
     if act == "read":
@@ -396,12 +409,12 @@ def _tool(act, args, confirm, cancel, extra) -> str:
         return c.read()
     if act == "back":
         c.js("history.back()")
-        _settle(cancel)
+        _settle(c, cancel)
         return c.read()
     if act == "scroll":
         down = str(args.get("direction") or "down") != "up"
         c.js(f"window.scrollBy(0, {1 if down else -1} * innerHeight * 0.85)")
-        _settle(cancel)
+        _settle(c, cancel)
         return c.read()
     # click / type：先看现在这页能不能碰
     if refuse := blocked(str(c.js("document.title") or ""), str(c.js("location.href") or "")):
@@ -415,7 +428,7 @@ def _tool(act, args, confirm, cancel, extra) -> str:
             if not extra["confirmed"]:
                 return "用户拒绝，没有点。"
         c.click(el, args.get("id"))
-        _settle(cancel)
+        _settle(c, cancel)
         return f"点了「{el['label'][:40]}」。现在的页面：\n" + c.read()
     if act == "type":
         if el["type"] == "password":
@@ -429,6 +442,6 @@ def _tool(act, args, confirm, cancel, extra) -> str:
             if not extra["confirmed"]:
                 return "用户拒绝，没有输入。"
         c.type(el, args.get("id"), text, enter)
-        _settle(cancel)
+        _settle(c, cancel)
         return f"输入了{'并按了回车' if enter else ''}。现在的页面：\n" + c.read()
     return f"未知动作 {act}"

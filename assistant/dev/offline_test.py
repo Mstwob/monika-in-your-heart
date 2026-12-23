@@ -1,11 +1,12 @@
 """离线测试（用法：.venv/bin/python dev/offline_test.py）。不调用任何 API、不开麦克风、不碰真实 memory/。
 覆盖：记忆模块、工具循环、风险确认、thinking 签名、唤醒词、后台服务（WebSocket 事件、确认、鉴权）。"""
-import asyncio, os, sys, tempfile
+import asyncio, json, os, sys, tempfile
 from pathlib import Path
 from types import SimpleNamespace as NS
 
 ASSIST = Path(__file__).resolve().parent.parent  # assistant/（开发脚本放在 assistant/dev/ 里）
 sys.path.insert(0, str(ASSIST))
+os.environ["MONIKA_ENV"] = os.devnull  # 不读 .env：.env 里选了别家模型、改了分工模型，测试照样按 Claude 的默认跑
 os.environ.setdefault("ANTHROPIC_API_KEY", "sk-ant-fake")
 from mind import memory
 from core import brain as B
@@ -22,6 +23,7 @@ V.ENGINE_FILE, V.ENGINE = tmp / "tts_engine", V.TTS_ENGINE  # 不受形象窗口
 for _k in ("MINIMAX_API_KEY", "VOLC_TTS_API_KEY"):  # .env 里真的朗读 key 拿掉：测试里要用的自己设假的，绝不走到真接口
     os.environ.pop(_k, None)
 B.MODEL_FILE, B.MODEL_KEY = tmp / "model", "default"  # 也不受形象窗口上选的模型影响
+B.COMPAT, B.MODEL_CHOICES = False, B.CLAUDE_CHOICES  # .env 里填了别家的模型也照 Claude 的分工测
 memory.MEM, memory.SESS = tmp / "memory", tmp / "sessions"
 memory.BACKUPS = tmp / "memory_backups"  # 备份也写临时目录
 EX.LOG_DIR = tmp / "logs"  # 操作日志也写临时目录
@@ -60,7 +62,7 @@ B.CONTEXT_IDLE_RESET = 0  # 默认不清空上下文；个别用例自己设
 B.REPLAN = False  # 前面这些用例一问一答地喂假回答；“先想再动手”在最后单独测
 
 # ---- 各部分按顺序在这个命名空间里执行（后面的部分会用到前面建的东西，顺序不能换）
-PARTS = ['t1_core.py', 't2_service.py', 't3_voice.py', 't4_computer.py', 't5_memory.py', 't6_autonomy.py', 't7_sim.py']
+PARTS = ['t1_core.py', 't1_llm.py', 't2_service.py', 't3_voice.py', 't4_computer.py', 't5_memory.py', 't6_autonomy.py', 't7_sim.py']
 for _part in PARTS:
     _pp = ASSIST / "dev" / "offline" / _part
     exec(compile(_pp.read_text(encoding="utf-8"), str(_pp), "exec"), globals())

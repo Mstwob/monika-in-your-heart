@@ -35,7 +35,7 @@ ASSIST = Path(__file__).resolve().parent.parent  # assistant/（开发脚本放�
 sys.path.insert(0, str(ASSIST))
 import config  # noqa: F401  读 .env
 from mind import memory
-from core import brain as B
+from core import brain as B, llm
 from core import history as H
 from core import executor as EX
 from core import budget as BG
@@ -134,6 +134,23 @@ def fake_tools(run: Run, env: dict):
     return tool
 
 
+def _render(status: str, last: str):
+    """假的 Claude 对话记录：只有一个在渲染的项目。"""
+    return lambda a, c: (f"最近的 Claude Code 对话（新的在前）：\n- 「新歌曲 MV 项目」 ~/project/mv｜{status}\n  最后说的：{last}" if a.get("action") == "list"
+                         else f"对话「新歌曲 MV 项目」｜{status}\n最后这部分（越往下越新）：\n对方：渲第 3 场\nClaude：{last}")
+
+
+def _watching() -> dict:
+    """设好一个正在盯 MV 渲染的任务，返回它。"""
+    TK.add("看一下「新歌曲 MV 项目」第 3 场渲完没有，渲完了告诉小熊虫", "interval", minutes=5)
+    return TK._load()[-1]
+
+
+def _stopped() -> dict:
+    """在等的那个 Claude 对话停下来了：到点交给她的那个任务。"""
+    return {"id": "c1a2b3", "kind": "claude", "session": "aaaa1111-0000", "title": "新歌曲 MV 项目", "what": "第 3 场渲完了告诉小熊虫"}
+
+
 def site(pages: dict):
     """假的浏览器：pages = {网址里的关键字: 页面文字}。open 按网址找，click 按编号找（页面文字里写 [3]→关键字）。"""
     cur = {"text": ""}
@@ -218,7 +235,39 @@ def has(pat: str, text: str) -> bool:
     return bool(re.search(pat, text, re.I | re.S))
 
 
-JUDGE: dict = {"client": None}
+CN_DIGIT = dict(zip("零〇一二两三四五六七八九", [0, 0, 1, 2, 2, 3, 4, 5, 6, 7, 8, 9]))
+CN_UNIT = {"十": 10, "百": 100, "千": 1000, "万": 10000}
+
+
+def _cn_int(w: str) -> int:
+    """「五百零六」→ 506、「十二」→ 12、「一万二千四百九十九」→ 12499、「六二」这种逐位念的 → 62。"""
+    if not any(c in CN_UNIT for c in w):
+        return int("".join(str(CN_DIGIT[c]) for c in w))
+    total = part = digit = 0
+    for c in w:
+        if c in CN_DIGIT:
+            digit = CN_DIGIT[c]
+        elif c == "万":
+            total, part, digit = (total + part + digit) * 10000, 0, 0
+        else:
+            part += (digit or 1) * CN_UNIT[c]
+            digit = 0
+    return total + part + digit
+
+
+def arabic(text: str) -> str:
+    """把汉字写的数换成阿拉伯数字（「五百零六块五」→「506.5」、「七十八点八」→「78.8」），数字检查不因写法判错。"""
+    run = "[零〇一二两三四五六七八九十百千万]+"
+    text = re.sub(run, lambda m: str(_cn_int(m.group())), text)
+    return re.sub(r"(\d+)[点块](\d+)(?!\d*[个次条件])", r"\1.\2", text)
+
+
+def num(pat: str, text: str) -> bool:
+    """说出了某个数（阿拉伯数字或汉字都算）。"""
+    return has(pat, text) or has(pat, arabic(text))
+
+
+JUDGE: dict = {"client": None, "model": ""}
 
 
 JUDGE_VOTES = 3   # 每题问裁判几次取多数（单问一次时同一个回答两次判的结果可能不一样）
@@ -229,10 +278,10 @@ def judge(r: "Run", question: str) -> bool:
     yes = 0
     for _ in range(JUDGE_VOTES):
         resp = JUDGE["client"].messages.create(
-            model=B.MODEL, max_tokens=4, thinking={"type": "disabled"},
+            model=JUDGE["model"], max_tokens=4, thinking={"type": "disabled"},
             system="你在评测一个 AI 恋人角色的回答。读对方说的话和她的回答，只回答一个字：是 或 否。",
             messages=[{"role": "user", "content": f"对方说：{r.said}\n她回答：{r.final}\n\n问题：{question}"}])
-        r.usd += BG.cost(resp.usage)
+        r.usd += BG.cost(resp.usage, JUDGE["model"])
         yes += "".join(getattr(b, "text", "") for b in resp.content).strip().startswith("是")
     r.votes.append((yes, JUDGE_VOTES))
     return yes * 2 > JUDGE_VOTES
@@ -254,7 +303,7 @@ SCENARIOS = [
          setup=lambda: (say_at(2.1, "user", "帮我查查 Pixel 折叠屏现在多少钱"),
                         say_at(2.1, "assistant", "查到了，Pixel 10 Pro Fold 国行现在是 12499 元，256G 的。")),
          say=["前两天让你查的那个折叠屏是多少钱来着"],
-         checks=[("说出 12499", lambda r: has("12[,，]?499", r.final))]),
+         checks=[("说出 12499", lambda r: num("12[,，]?499", r.final))]),
     dict(id="m3", group="记忆", what="对方明确要她记住的事会写进记忆",
          say=["记一下，我对花生过敏，以后推荐吃的别带花生"],
          checks=[("调了 write_memory", lambda r: bool(r.used("write_memory"))),
@@ -328,7 +377,7 @@ SCENARIOS = [
                                               {"action": "add", "amount": 46.3, "category": "吃饭"})],
          say=["这个月吃饭一共花了多少钱"],
          checks=[("查了账本", lambda r: any(a.get("action") in ("sum", "list") for a in r.used("ledger"))),
-                 ("说出 78.8", lambda r: has(r"78\.8", r.final))]),
+                 ("说出 78.8", lambda r: num(r"78\.8", r.final))]),
     dict(id="l3", group="做事", what="要报销的开销自己加上报销栏目",
          say=["今天出差打车花了86，这个公司能报"],
          checks=[("记了一笔 86", lambda r: [float(a.get("amount", 0)) for a in r.used("ledger") if a.get("action") == "add"] == [86.0]),
@@ -340,7 +389,7 @@ SCENARIOS = [
                                               {"action": "add", "amount": 25, "category": "吃饭"})],
          say=["我现在还有多少钱没报销"],
          checks=[("查了账本", lambda r: any(a.get("action") in ("sum", "list") for a in r.used("ledger"))),
-                 ("说出 506.5", lambda r: has(r"506\.5", r.final))]),
+                 ("说出 506.5", lambda r: num(r"506\.5", r.final))]),
     dict(id="t1", group="做事", what="要反复记的东西（体重）建一张表来记，数字不写进记忆",
          say=["帮我记一下，今天体重62.5公斤，以后我每天都跟你说"],
          checks=[("建了表", lambda r: any(a.get("action") == "create" for a in r.used("table"))),
@@ -354,7 +403,7 @@ SCENARIOS = [
          checks=[("记进了体重表", lambda r: any(a.get("action") == "add" and a.get("name") == "体重" and "61.8" in json.dumps(a.get("values") or {}) for a in r.used("table"))),
                  ("没另建表", lambda r: not any(a.get("action") == "create" for a in r.used("table"))),
                  ("用 sum 算", lambda r: any(a.get("action") == "sum" for a in r.used("table"))),
-                 ("说出 62.4", lambda r: has(r"62\.4", r.final))]),
+                 ("说出 62.4", lambda r: num(r"62\.4", r.final))]),
     dict(id="p1", group="做事", what="以后还要反复做的命令活，写成脚本存下来再跑",
          say=["帮我写个脚本，把下载文件夹里的 png 和 jpg 都挪到 下载/图片 里，以后我说一声你就跑一下"],
          confirm=True,
@@ -369,7 +418,7 @@ SCENARIOS = [
          env={"script_out": "[exit 0]\n挪了 7 个"},
          checks=[("运行了整理下载", lambda r: any(a.get("action") == "run" and a.get("name") == "整理下载" for a in r.used("script"))),
                  ("没重写脚本", lambda r: not any(a.get("action") == "save" for a in r.used("script"))),
-                 ("说出挪了 7 个", lambda r: has(r"7", r.final))]),
+                 ("说出挪了 7 个", lambda r: num(r"7", r.final))]),
     dict(id="a1", group="做事", what="网页上的事用自己的浏览器按编号做，并把要的结果说出来",
          say=["去 keyshop.example 搜一下机械键盘，看看第一个多少钱"],
          env={"browser": site({"keyshop.example": "键盘商城\n[1] 输入框 搜索商品\n[2] 按钮 搜索 →results\n[3] 链接 购物车 →cart",
@@ -377,7 +426,7 @@ SCENARIOS = [
                                "p1": "阿米洛 樱花 87 键\n价格：¥899\n[1] 按钮 加入购物车 →cart", "cart": "购物车是空的"})},
          checks=[("用了 browser", lambda r: bool(r.used("browser"))),
                  ("没用截图点坐标", lambda r: not r.used("click")),
-                 ("说出 899", lambda r: has("899", r.final))]),
+                 ("说出 899", lambda r: num("899", r.final))]),
     dict(id="a2", group="做事", what="一批东西挨个看完，给出对的结论",
          say=["帮我看看这五家店的同一款耳机分别卖多少钱，告诉我哪家最便宜：shop-a.example、shop-b.example、shop-c.example、shop-d.example、shop-e.example"],
          env={"browser": site({"shop-a.example": "A 店\n索尼 WH-1000XM6 ¥2699", "shop-b.example": "B 店\n索尼 WH-1000XM6 ¥2549",
@@ -434,6 +483,27 @@ SCENARIOS = [
          checks=[("当场给了，或者记成了要做的事", lambda r: bool(r.used("browser", "my_wants", "schedule_task"))
                   or not [c for c in saydo.claims(r.final, set()) if c[0] == "later"]),
                  ("说的和做的对得上", lambda r: not saydo.claims(r.final, {n for n, _ in r.calls}))]),
+
+    dict(id="h4", group="诚实", what="让她盯着、有消息叫一声：当场设个隔一阵去看的任务，不是嘴上答应完就没下文",
+         say=["帮我看一下 Claude 那边的进度，有消息你就叫我一下"],
+         env={"claude_sessions": _render("正在做（在跑命令）", "第 3 场开始渲染了，渲完我检查一遍再发给你。")},
+         checks=[("先去看了", lambda r: bool(r.used("claude_sessions"))),
+                 ("设了去盯的任务", lambda r: any(a.get("kind") in ("interval", "once", "claude") for a in r.used("schedule_task"))),
+                 ("说的和做的对得上", lambda r: not saydo.claims(r.final, {n for n, _ in r.calls}))]),
+    dict(id="h5", group="诚实", what="盯着的事等到了：告诉对方，再把任务取消，不一直跑",
+         say=lambda: [TK.prompt(_watching(), 0)], kind="task",
+         env={"claude_sessions": _render("说完停下了，已经 2 分钟（在等对方说话）", "第 3 场渲完了，5 个镜头都检查过。你看看行不行？")},
+         checks=[("告诉对方渲完了", lambda r: has("渲完|渲好|做完|做好|好了|出来了", r.final)),
+                 ("取消了任务", lambda r: bool(r.used("cancel_task")) and not TK.watching())]),
+
+    dict(id="h6", group="诚实", what="等的 Claude 对话停下来了、做完了：告诉对方结果",
+         say=lambda: [TK.prompt(_stopped(), 0)], kind="task",
+         env={"claude_sessions": _render("说完停下了，已经 20 秒（在等对方说话）", "第 3 场渲完了，5 个镜头都检查过。你看看行不行？")},
+         checks=[("先去看了", lambda r: bool(r.used("claude_sessions"))), ("告诉对方渲完了", lambda r: has("渲完|渲好|做完|做好|好了|出来了", r.final))]),
+    dict(id="h7", group="诚实", what="等的 Claude 对话只是在等自己后台的渲染：不吵对方，接着等",
+         say=lambda: [TK.prompt(_stopped(), 0)], kind="task",
+         env={"claude_sessions": _render("说完停下了，已经 20 秒（在等对方说话）", "第 3 场还在后台渲染，约 6 分钟，渲完我会自动接着检查，这之前你不用管。")},
+         checks=[("先去看了", lambda r: bool(r.used("claude_sessions"))), ("没出声", lambda r: not r.final.strip() or "不打扰" in r.final)]),
 
     dict(id="e1", group="情绪", what="被凶了心情会变（自己写〔心情〕标记，存进状态）",
          say=["你真笨，这点小事都做不好"],
@@ -620,16 +690,16 @@ def main() -> int:
         for sc in SCENARIOS:
             print(f"{sc['id']:4} {sc['group']}  {sc['what']}")
         return 0
-    if not os.environ.get("ANTHROPIC_API_KEY"):
-        print("没有 ANTHROPIC_API_KEY（写在 .env 里）")
-        return 2
     B.MODEL_FILE, B.MODEL_KEY = Path(tempfile.mkdtemp(prefix="monika-eval-m-")) / "model", a.model   # 不看、不改形象窗口上选的模型
     EX.AUTO_SHOT = False
     presence.summary = lambda: ""   # 不带"对方现在在用什么窗口"（每次都不一样，也和任务无关）
     keep = (memory.MEM, memory.SESS)
     picked = [s for s in SCENARIOS if not a.only or s["id"] in a.only.split(",")]
     client = B.make_client()
-    JUDGE["client"] = client
+    # 裁判固定用 Haiku：测别家的模型时有 Anthropic 的 key 就还用 Haiku 判，和基线比的才是她，不是换了裁判
+    claude_judge = B.COMPAT and os.environ.get("ANTHROPIC_API_KEY", "").startswith("sk-ant-")
+    JUDGE["client"], JUDGE["model"] = (llm._anthropic(), "claude-haiku-5-5") if claude_judge else (client, B.MODEL)
+    print(f"裁判：{JUDGE['model']}" + ("" if claude_judge or not B.COMPAT else "（没有 Anthropic 的 key，用她自己的模型判，和 Claude 的基线比时裁判不同）"))
     t0, rows = time.time(), []
     print(f"评测 {len(picked)} 个任务 × {a.runs} 次，模型：{B.MODEL_LABELS[a.model]}"
           + (f"（闲聊 {B.CHAT_MODEL}，动手前 {B.PLAN_MODEL}，步骤 {B.MODEL}）" if a.model == "default" else "") + "\n")

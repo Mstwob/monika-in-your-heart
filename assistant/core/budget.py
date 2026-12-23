@@ -11,6 +11,7 @@ import threading
 import time
 
 from config import MODEL, RUNTIME
+from core import llm
 
 # 美元 / 百万 token（输入, 输出）。没列出的模型按最贵的算，宁可多算。
 PRICES = {
@@ -35,10 +36,14 @@ _lock = threading.Lock()
 
 
 def cost(usage, model: str = MODEL) -> float:
-    pin, pout = PRICES.get(model, FALLBACK)
+    paid = getattr(usage, "cost", None)  # 这家（OpenRouter）直接告诉了实际花费：用它
+    if isinstance(paid, float):
+        return paid
+    # 别家的模型不在表里：用 .env 里填的价（MONIKA_LLM_PRICE）或那家预设里的，都没有按最贵的算
+    pin, pout, *own_read = PRICES.get(model) or llm.price(model) or FALLBACK
     g = lambda k: getattr(usage, k, 0) or 0
     searches = getattr(getattr(usage, "server_tool_use", None), "web_search_requests", 0) or 0
-    read = CACHE_READ_PRICE.get(model, pin * CACHE_READ)
+    read = own_read[0] if own_read else CACHE_READ_PRICE.get(model, pin * CACHE_READ)
     return (g("input_tokens") * pin + g("output_tokens") * pout
             + g("cache_creation_input_tokens") * pin * CACHE_WRITE
             + g("cache_read_input_tokens") * read) / 1e6 + searches * WEB_SEARCH

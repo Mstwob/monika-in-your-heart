@@ -123,7 +123,8 @@ TOOLS = [
     {
         "name": "schedule_task",
         "description": ("设一个定时任务或提醒，到点时你会收到消息去做。kind：once（“几分钟/几小时后”给 in_minutes，具体时刻给 at=\"YYYY-MM-DD HH:MM\"）、"
-                        "daily / weekdays（time=\"HH:MM\"）、weekly（time + days）、interval（minutes，至少 1）。"),
+                        "daily / weekdays（time=\"HH:MM\"）、weekly（time + days）、interval（minutes，至少 1）、"
+                        "claude（等一个 Claude Code 对话停下来就马上叫你：做完了、在等人点确认、断了都算；session 写标题里的字。盯 Claude 那边用它，不用 interval 隔几分钟去看）。"),
         "input_schema": {
             "type": "object",
             "properties": {
@@ -132,6 +133,7 @@ TOOLS = [
                 "at": {"type": "string"}, "time": {"type": "string"},
                 "days": {"type": "array", "items": {"type": "string", "enum": list(tasks.DAYS)}},
                 "minutes": {"type": "integer"},
+                "session": {"type": "string", "description": "kind=claude：等哪个对话，标题里的字"},
                 "in_minutes": {"type": "number", "description": "kind=once：从现在起多少分钟后（十分钟后=10，两小时后=120）。相对时间一律用它，不要自己换算成时刻"},
             },
             "required": ["what", "kind"],

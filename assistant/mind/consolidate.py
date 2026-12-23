@@ -12,15 +12,15 @@ import json
 import re
 import threading
 
-from core import budget
+from core import budget, llm
 from mind import memory
 from mind import state
 import os
 
-from config import DATA, MODEL, RUNTIME, SESSION_IDLE_RESET
+from config import COMPAT, DATA, MODEL, RUNTIME, SESSION_IDLE_RESET
 
 # 整理记忆用的模型：这是她"睡着时"做的事，不赶时间，用好一点的模型、让它认真想（MONIKA_MEMORY_MODEL=claude-haiku-5-5 可以换回便宜的）
-MEMORY_MODEL = os.environ.get("MONIKA_MEMORY_MODEL", "claude-sonnet-5-5")
+MEMORY_MODEL = os.environ.get("MONIKA_MEMORY_MODEL") or (MODEL if COMPAT else "claude-sonnet-5-5")
 REFLECTED = RUNTIME / "reflected_on"   # 上次"反思"是哪天（一天一次）
 
 LOG_DIR = DATA / "logs"   # 操作日志（executor.audit 写的）；测试里换成临时目录
@@ -333,15 +333,26 @@ def _weekday(day: str) -> str:
 
 
 def _json_call(client, system: str, content: str) -> dict:
-    resp = client.messages.create(
-        model=MEMORY_MODEL, max_tokens=16000, system=system,
-        messages=[{"role": "user", "content": content}],
-        output_config={"format": {"type": "json_schema", "schema": SCHEMA}},
-    )
-    budget.add(budget.cost(resp.usage, MEMORY_MODEL), "upkeep")
-    if getattr(resp, "stop_reason", "") == "max_tokens":
-        raise ValueError("整理的回答被截断了")
-    return json.loads(next(b.text for b in resp.content if b.type == "text"))
+    """按 SCHEMA 要一份 JSON。字段的类型、可选值不对（别家只保证是 JSON、不保证照格式）就把错处告诉它、当场重写一次；还不对才算这次整理失败。"""
+    messages = [{"role": "user", "content": content}]
+    for again in (False, True):
+        resp = client.messages.create(
+            model=MEMORY_MODEL, max_tokens=16000, system=system, messages=messages,
+            output_config={"format": {"type": "json_schema", "schema": SCHEMA}},
+        )
+        budget.add(budget.cost(resp.usage, MEMORY_MODEL), "upkeep")
+        if getattr(resp, "stop_reason", "") == "max_tokens":
+            raise ValueError("整理的回答被截断了")
+        text = next((b.text for b in resp.content if b.type == "text"), "")
+        data = json.loads(text)  # 不是 JSON 不当场重写：交给外面隔 5、15 分钟再试、连着 3 次就放弃那一套
+        bad = llm.problems(data, SCHEMA)
+        if not bad:
+            return data
+        if again:
+            raise ValueError("整理的回答格式不对：" + "；".join(bad[:5]))
+        print(f"[整理记忆] 格式不对，让它重写一次：{'；'.join(bad[:3])}")
+        messages += [{"role": "assistant", "content": [{"type": "text", "text": text}]},
+                     {"role": "user", "content": "格式不对：" + "；".join(bad[:10]) + "。照原来的要求把整份 JSON 重新写一遍，只输出 JSON。"}]
 
 
 neutral = memory.neutral  # 不猜对方性别：他/她 → TA

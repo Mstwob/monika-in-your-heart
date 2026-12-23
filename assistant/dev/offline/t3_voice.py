@@ -438,3 +438,17 @@ results.append(ok(_out == "好呀，今天〔这不是标记〕" and _mev == [("
                   "动作标记：摘掉 〔smile〕〔none〕，只发一次 avatar 事件，普通的〔〕原样留着"))
 results.append(ok(B.strip_moods("〔shy〕才没有") == "才没有" and "〔smile〕" in B.ABILITIES and "{MOODS_TEXT}" not in B.ABILITIES,
                   "动作标记：最终回答里也去掉；system 里列出了可选动作"))
+
+# ---- 朗读的连接：要念出来的轮次一开始想就预热（主动开口以前没有，首段慢两秒多）；光预热、没真用过不算"刚用过"
+_warmed, _old_warm = [], V.warm
+V.warm = lambda tts=True, stt=True: _warmed.append((_wm.origin, stt))
+_wm = S.Monika(brain=B.Brain(client=Fake([])), speaker=FakeSpeaker())
+_wm.speak_typed = False
+for _o in ("proactive", "task", "voice", "client", "phone", "self"):
+    _wm.origin = _o; _wm._brain_event("state", state="thinking")
+V.warm = _old_warm
+_t9 = _tm.time() - 30
+V._conns["h.test"] = ["旧连接", _t9]
+_same = V._connect("h.test") == "旧连接" and V._conns.pop("h.test")[1] == _t9
+results.append(ok(_warmed == [("proactive", False), ("task", False), ("voice", False)] and _same,
+                  f"朗读预热：只有会念出来的轮次才建连接；预热不刷新上次用的时刻 {_warmed}"))

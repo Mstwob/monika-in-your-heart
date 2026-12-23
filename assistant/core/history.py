@@ -8,7 +8,7 @@ import json
 import threading
 import time
 
-from core import budget, saydo
+from core import budget, llm, saydo
 from core.executor import audit
 from mind import memory
 from config import MODEL, RUNTIME
@@ -29,6 +29,23 @@ EARLIER_FILE = RUNTIME / "earlier.json"   # 压缩出来的摘要存一份，服
 EARLIER_MAX = 2000  # 摘要最多这么多字（滚动：新裁掉的并进来，越早的写得越简略）
 TASK_TOKENS = 12000  # 定时任务那段单独的历史最多这么多（不压缩，裁最早的）
 RESUME_WINDOW = 7 * 86400  # 不自动清空上下文时，服务重启接上这么久以内的对话
+# 上面这些是照 Claude 的大窗口（100 万）定的，管的是花费。别家的小窗口（本地模型常见 3 万～6 万）装不下时，超出的会被悄悄截掉、没有报错：
+# 知道窗口多大（llm.window）就照它收紧，给人设 + 记忆 + 工具定义（BASE_TOKENS，按字数估）和一次回答留出位置。
+BASE_TOKENS = 30000
+SMALLEST = BASE_TOKENS + 4096 + 8000  # 窗口小于这个，连几轮对话都放不下：启动时提醒
+
+
+def fit(win: int, out: int) -> dict:
+    """照窗口 win 和一次回答的上限 out 算出收紧后的阈值；win 为 0（不知道）就原样不动。"""
+    now = dict(CTX_LIMIT=CTX_LIMIT, HISTORY_TOKENS=HISTORY_TOKENS, COMPACT_TOKENS=COMPACT_TOKENS, TASK_TOKENS=TASK_TOKENS)
+    if not win:
+        return now
+    ctx = min(CTX_LIMIT, int(win * 0.9) - out)
+    hist = min(HISTORY_TOKENS, max(ctx - BASE_TOKENS, 4000))
+    return dict(CTX_LIMIT=ctx, HISTORY_TOKENS=hist, COMPACT_TOKENS=min(COMPACT_TOKENS, hist // 2), TASK_TOKENS=min(TASK_TOKENS, hist))
+
+
+globals().update(fit(llm.window(), int(_env.get("MONIKA_MAX_TOKENS", "4096"))))
 COMPACT_PROMPT = """下面是 Monika（对方的 AI 女朋友兼助理）和对方这次对话里较早的一部分，马上要从她的上下文里拿掉。
 把它和「之前的摘要」合成一段新的备忘，给 Monika 自己看，用她的口吻（"我""对方"或记录里的称呼），不超过 1500 个字，让她接下来不至于忘了前面的事：
 - 聊过哪些话题、对方说过的要紧话（要求、喜好、决定、情绪）、她答应过或说到一半的事；

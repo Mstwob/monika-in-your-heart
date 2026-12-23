@@ -14,12 +14,14 @@ import threading
 import time
 
 from config import END_MAX, MODEL, SMART_END
-from core import budget
+from core import budget, llm
 
 PROMPT = ("你在一段语音对话里帮忙判断：对方这句话说完了没有（对方说话中间停了一下，要决定是马上接话，还是再等等）。"
           "说完了 = 意思完整、在等回应（问题、请求、陈述、回答、简短的「嗯」「好」「对」也算说完）。"
           "没说完 = 明显话说一半（以「然后」「就是」「那个」「我想」「因为」这类词结尾、句子缺后半截、在列举还没列完）。"
           "拿不准就算说完。只回一个字：完 或 没。")
+# 只回一个字，给 4 个 token 够了；关不掉思考的模型（llm.QUIET 为假）先想再答，思考也算在里面，4 个会全用在想上、一个字答不出（每次都判不了），
+# 所以给它留够。来不及（超过 timeout）就和判不了一样按停顿算，不会更慢。
 
 
 def last_reply(messages: list) -> str:
@@ -44,7 +46,7 @@ def finished(client, text: str, before: str = "") -> bool | None:
     try:
         ctx = f"她刚才说：{before}\n" if before else ""
         resp = client.messages.create(
-            model=MODEL, max_tokens=4, system=PROMPT, thinking={"type": "disabled"}, timeout=3.0,
+            model=MODEL, max_tokens=4 if llm.QUIET else 512, system=PROMPT, thinking={"type": "disabled"}, timeout=3.0,
             messages=[{"role": "user", "content": f"{ctx}对方（语音识别的，可能有错字）：{text.strip()}"}])
         budget.add(budget.cost(resp.usage), "upkeep")
         out = "".join(getattr(b, "text", "") for b in resp.content).strip()

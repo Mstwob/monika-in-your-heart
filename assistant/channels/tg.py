@@ -12,9 +12,11 @@
 - 她要做有风险的事：发一条带「确认 / 不要」按钮的消息。
 - 她截的图（已经按读屏黑名单涂黑）发成图片；.env 里 MONIKA_TG_SHOTS=0 就不发（图会经过 Telegram 的服务器）。
 - 你不在电脑前时，定时提醒也发到 Telegram。
+- 她边想边说，字就边出来（sendMessageDraft：一条临时的草稿，说完换成正式的消息）；草稿上的停止按钮和 /stop 一样。
 - /stop 让她停下。
 只用标准库（urllib），getUpdates 长轮询，不需要公网地址。
 """
+import http.client
 import json
 import os
 import queue
@@ -40,6 +42,8 @@ MAX_VOICE = 600                         # 超过这么多字的回答不念（�
 MAX_PHOTOS = 5                          # 一次最多看这么多张（一张约 1500 token）
 GROUP_WAIT = 1.5                        # 一次发好几张时 Telegram 分成几条消息来：等这么久收齐再交给她
 COMMANDS = [{"command": "model", "description": "换她用的模型"}, {"command": "stop", "description": "让她停下"}]
+DRAFT_EVERY = 0.8                        # 草稿最快这么多秒更新一次（Telegram 限流）
+DRAFT_KEEP = 15                          # 字没变时隔这么久重发一次：30 秒没更新草稿就自己消失了
 STATUS = {"thinking": "typing", "working": "typing"}
 
 
@@ -73,6 +77,11 @@ def pairing_code(new: bool = False) -> str:
     return c
 
 
+def half_clean(text: str) -> str:
+    """还没说完的话：去掉标记，末尾没收口的半个标记也去掉。"""
+    return re.sub(r"〔[^〕]*$", "", clean(text)).strip()
+
+
 def clean(text: str) -> str:
     return re.sub(r"〔[^〕]*〕", "", str(text or "")).strip()
 
@@ -89,14 +98,42 @@ class Telegram:
         self.ok = False                          # 最近一次连上 Telegram 成功
         self.groups: dict[str, dict] = {}        # 一组图片（media_group_id）→ 收到的图和配的话
         self.lock = threading.Lock()
+        self.local = threading.local()           # 每个线程一条到 Telegram 的长连接
+        self._new_draft()
 
     @property
     def bound(self) -> bool:
         return self.chat is not None
 
     # ------------------------------------------------------------ Bot API
-    def api(self, method: str, data: dict | None = None, files: dict | None = None, timeout: float = 20) -> dict:
-        url = f"{API}/bot{self.token}/{method}"
+    def _post(self, path: str, body: bytes, ctype: str, timeout: float) -> tuple[int, bytes]:
+        """发一个 POST，连接留着下次用（实测每次新建要 1.6 秒，留着的 0.3 秒左右）。留着的那条已经被对面关了就换一条再发。"""
+        if urllib.request.getproxies().get("https"):  # 设了代理环境变量：交给 urllib 走代理
+            req = urllib.request.Request(API + path, data=body, headers={"Content-Type": ctype})
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as r:
+                    return r.status, r.read()
+            except urllib.error.HTTPError as e:
+                return e.code, e.read() if e.fp else b""
+        while True:
+            conn = getattr(self.local, "conn", None)
+            reused = conn is not None
+            if not reused:
+                conn = self.local.conn = http.client.HTTPSConnection(API.split("//")[1], timeout=timeout)
+            try:
+                if conn.sock:
+                    conn.sock.settimeout(timeout)
+                conn.request("POST", path, body=body, headers={"Content-Type": ctype})
+                r = conn.getresponse()
+                return r.status, r.read()
+            except (OSError, http.client.HTTPException) as e:
+                self.local.conn = None
+                conn.close()
+                if not reused or isinstance(e, TimeoutError):
+                    raise e if isinstance(e, OSError) else OSError(f"{type(e).__name__}: {e}")
+
+    def api(self, method: str, data: dict | None = None, files: dict | None = None, timeout: float = 20, tries: int = 4) -> dict:
+        path = f"/bot{self.token}/{method}"
         if files:
             boundary = "----mk" + uuid.uuid4().hex
             body = b""
@@ -106,25 +143,25 @@ class Telegram:
                 body += (f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"; filename="{name}"\r\n'
                          f"Content-Type: {ctype}\r\n\r\n").encode() + blob + b"\r\n"
             body += f"--{boundary}--\r\n".encode()
-            req = urllib.request.Request(url, data=body, headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+            ctype = f"multipart/form-data; boundary={boundary}"
         else:
-            req = urllib.request.Request(url, data=json.dumps(data or {}).encode(), headers={"Content-Type": "application/json"})
-        for attempt in range(4):
+            body, ctype = json.dumps(data or {}).encode(), "application/json"
+        for attempt in range(tries):
             try:
-                with urllib.request.urlopen(req, timeout=timeout) as r:
-                    out = json.loads(r.read())
-                break
-            except urllib.error.HTTPError as e:
-                out = json.loads(e.read() or b"{}") if e.fp else {}
+                code, raw = self._post(path, body, ctype, timeout)
+                try:
+                    out = json.loads(raw or b"{}")
+                except ValueError:  # 网关出错时回的是网页
+                    out = {}
                 out.setdefault("ok", False)
-                out.setdefault("description", f"HTTP {e.code}")
-                if e.code == 429 or e.code >= 500:   # 限流、Telegram 那边出错：等一下再发
+                out.setdefault("description", f"HTTP {code}")
+                if (code == 429 or code >= 500) and attempt < tries - 1:   # 限流、Telegram 那边出错：等一下再发
                     time.sleep(min(30, (out.get("parameters") or {}).get("retry_after", 2 ** attempt)))
                     continue
                 break
             except OSError:
                 # 连接被断（实测：代理下偶尔 SSL UNEXPECTED_EOF，那条回答就丢了）：重发，最多 4 次
-                if attempt == 3 or method == "getUpdates":
+                if attempt == tries - 1 or method == "getUpdates":
                     raise
                 time.sleep(2 ** attempt)
         if not out.get("ok"):
@@ -155,7 +192,7 @@ class Telegram:
         while True:
             try:
                 ups = self.api("getUpdates", {"offset": self.offset, "timeout": 25,
-                                              "allowed_updates": ["message", "callback_query"]}, timeout=40)
+                                              "allowed_updates": ["message", "callback_query", "stopped_message_generation"]}, timeout=40)
                 if not self.ok:
                     print("Telegram 连上了" + ("。" if self.bound else "，还没绑定：运行 .venv/bin/python -m channels.tg 拿配对码"))
                 self.ok, wait = True, 1
@@ -185,6 +222,10 @@ class Telegram:
     def handle(self, u: dict) -> None:
         if cq := u.get("callback_query"):
             return self.on_button(cq)
+        if st := u.get("stopped_message_generation"):  # 按了草稿上的停止按钮；上一轮的草稿不算
+            if (st.get("chat") or {}).get("id") == self.chat and st.get("draft_id") == self.draft["id"]:
+                self.m.interrupt("client")
+            return
         msg = u.get("message") or {}
         chat = (msg.get("chat") or {}).get("id")
         if chat is None or (msg.get("chat") or {}).get("type") != "private":
@@ -365,6 +406,10 @@ class Telegram:
             return
         t = msg.get("type")
         phone = origin == "phone"
+        if phone and t in ("delta", "message_end", "tool"):
+            self._draft_more(msg.get("text", "") if t == "delta" else "\n" if t == "message_end" else "", flush=t != "delta")
+        elif phone and t in ("reply", "stopped", "error", "budget") or t == "state" and msg.get("state") == "idle":
+            self._new_draft()  # 正式的话要发了：排着的草稿作废，不然会在正式消息后面又冒出来
         if t == "reply":
             away = origin == "task" and not self.m.at_computer()
             if phone and msg.get("voice") and msg.get("text"):
@@ -383,6 +428,30 @@ class Telegram:
             self.out.put((self.send, ("⚠️ " + str(msg.get("text", "")),)))
         elif phone and t == "stopped":
             self.out.put((self.send, ("（停下了）",)))
+
+    # ------------------------------------------------------------ 边想边出字（草稿）
+    def _new_draft(self) -> None:
+        self.draft = {"id": secrets.randbelow(2 ** 31 - 1) + 1, "text": "", "sent": "", "at": 0.0, "queued": False, "off": False}
+
+    def _draft_more(self, text: str, flush: bool = False) -> None:
+        d = self.draft
+        d["text"] += text
+        if not d["off"] and not d["queued"] and d["text"].strip() and (flush or time.time() - d["at"] >= DRAFT_EVERY):
+            d["queued"] = True  # 队列里最多排一条，发的时候取最新的字
+            self.out.put((self._send_draft, (d,)))
+
+    def _send_draft(self, d: dict) -> None:
+        d["queued"] = False
+        text = half_clean(d["text"])[-4000:]
+        if d is not self.draft or not text or text == d["sent"] and time.time() - d["at"] < DRAFT_KEEP:
+            return
+        d["sent"], d["at"] = text, time.time()
+        try:  # 只试一次：草稿丢了没关系，别挡着后面的正式消息
+            self.api("sendMessageDraft", {"chat_id": self.chat, "draft_id": d["id"], "text": text, "can_stop": True, "keep_on_stop": True},
+                     timeout=5, tries=1)
+        except Exception as e:
+            d["off"] = True  # 这一轮不再试
+            print(f"(Telegram 草稿发不了，这轮等说完一起发: {str(e)[:120]})")
 
     @staticmethod
     def to_ogg(mp3: str) -> bytes | None:

@@ -103,7 +103,23 @@ if __import__("shutil").which("google-chrome-stable") or __import__("shutil").wh
         _bb2 = B.Brain(client=Fake([resp([call("w1", "browser", {"action": "read"})], "tool_use"), resp([text("看到了")], "end_turn")]))
         _bb2.ask("看看网页")
         results.append(ok("网页：测试页" in _bb2.client.seen[1]["messages"][-1]["content"][0]["content"], "浏览器：大脑里调 browser 工具拿到页面内容"))
+        # 她自己做事的那轮：另起一个没窗口、没声音的，不碰对方看得到的那个，那轮一结束就关
+        _where = BW.CHROME.js("location.href")
+        _seen_q = []
+        _oq = BW.QUIET.start
+        BW.QUIET.start = lambda: (_oq(), _seen_q.append(Path(f"/proc/{BW.QUIET.proc.pid}/cmdline").read_bytes().decode()))[0]
+        BW.HEADLESS = False   # 真实使用时的样子：对方那个有窗口，她自己这个照样没有
+        for _i in range(2):   # 关掉以后下次还能再开
+            _bq = B.Brain(client=Fake([resp([call("q1", "browser", {"action": "open", "url": f"file://{_site}/b.html"})], "tool_use"), resp([text("逛完了")], "end_turn")]))
+            _bq.ask("去逛逛", kind="self")
+            results.append(ok("网页：第二页" in _bq.client.seen[1]["messages"][-1]["content"][0]["content"] and not BW.QUIET.alive()
+                              and len(_seen_q) == _i + 1 and "--headless=new" in _seen_q[-1] and "--mute-audio" in _seen_q[-1]
+                              and BW.CHROME.js("location.href") == _where,
+                              "浏览器：她自己逛的那轮不出窗口、不出声，用完就关，对方看得到的那个没动"))
+        BW.QUIET.start = _oq
     finally:
+        BW.HEADLESS = True
+        BW.QUIET.stop()
         BW.CHROME.stop(); BW.SETTLE = _old_settle
     results.append(ok(not BW.CHROME.alive(), "浏览器：停掉后进程退出"))
 else:
@@ -179,12 +195,51 @@ results.append(ok("在等对方点确认" in _st("edit0001") and "/x/a.py" in _s
                   "对话状态：停在改文件上 = 等确认；停在提问上 = 等对方回答"))
 results.append(ok("进程不在了" in _st("dead0001") and _st("done0001").startswith("说完停下了") and "归档了的" not in CL.listing() and "「改文件的」" in CL.listing(),
                   "对话状态：进程没了 = 这一轮断了；一轮结束 = 在等对方说话；归档的对话不列；标题用桌面端的"))
+_sess("many0001", "Bash", {"command": "render.sh", "description": "渲染"}); _meta("many0001", "一次发几个的")
+_mt = (_pd / "many0001.jsonl").read_text().splitlines()
+_two = _cj.loads(_mt[1]); _two["message"]["content"].append({"type": "tool_use", "id": "tu2", "name": "Read", "input": {"file_path": "/x/b.png"}})
+(_pd / "many0001.jsonl").write_text(_mt[0] + "\n" + _cj.dumps(_two) + "\n")
+_kids["v"] = ["bash"]; _s_many = _st("many0001"); _kids["v"] = []
+_sess("sub00001", "Agent", {"description": "查资料"}); _meta("sub00001", "派了子代理的"); _s_sub = _st("sub00001")
+_sess("sub00001", "Agent", {"description": "查资料"}, ago=900); _s_sub2 = _st("sub00001")
+results.append(ok(_s_many.startswith("正在跑命令（渲染") and _s_sub.startswith("正在做") and "没有动静了" in _s_sub2,
+                  f"对话状态：命令在跑、后面排着读文件 = 在跑命令，不是等确认；刚派出去的子代理算在做，久没动静才算卡住 {_s_many}｜{_s_sub}"))
 _ran = []
 _op = CL.open_in_app("改文件", run=lambda cmd, **k: _ran.append(cmd))
 results.append(ok(_ran == [["xdg-open", "claude://claude.ai/epitaxy/local_edit0001"]] and "已经让 Claude 桌面端打开对话「改文件的」" in _op
                   and CL.open_in_app("长对话", run=lambda *a, **k: _ran.append("x")).startswith("没做成") and len(_ran) == 1,
                   "open：用链接让桌面端直接切到那个对话；不是桌面端开的对话说明打不开"))
+# 等一个对话停下来（kind=claude）：停稳了才叫她、只叫一次；她没说什么就接着等下一次，说了就删
+import datetime as _d8
+_tfc = TK.FILE.read_text() if TK.FILE.exists() else None
+TK._save([]); _kids["v"] = ["bash", "node"]
+_add = TK.add("渲完了告诉小熊虫", "claude", session="跑测试", channel="phone")
+_c0 = _d8.datetime.now(); _at = lambda s: TK.pop_due(_c0 + _d8.timedelta(seconds=s))
+_w1 = _at(0); _kids["v"] = []; _w2 = _at(15); _kids["v"] = ["bash", "node"]; _w3 = _at(30)   # 两步之间的空当：不算停
+_kids["v"] = []; _w4 = _at(45); _w5 = _at(60); _w6 = _at(75)
+_ct1 = _w5[0][0] if _w5 else {"id": "", "title": "", "what": "", "session": ""}
+_on_it = TK.watching()   # 正在跑的那次不算有人盯着
+TK.done(_ct1["id"], said=False); _w7 = _at(90); _w8 = _at(105)
+_kids["v"] = ["bash", "node"]; _at(120); _kids["v"] = []; _at(135); _w9 = _at(150)
+_still = TK.watching() or len(TK._load()); TK.done(_ct1["id"], said=True)
+results.append(ok("已设好" in _add and "现在就停着" not in _add and "「跑测试的」" in _add and not (_w1 or _w2 or _w3 or _w4 or _w6 or _w7 or _w8) and len(_w5) == 1
+                  and _ct1.get("from") == "phone" and not _on_it and len(_w9) == 1 and _still and TK._load() == [],
+                  f"等 Claude 对话停下：停稳了才叫一次；她没说什么就等它下次停下，说了就删 {[len(x) for x in (_w1, _w2, _w3, _w4, _w5, _w6, _w7, _w8, _w9)]}"))
+_a2 = TK.add("做完了说一声", "claude", session="做完的"); _a3 = TK.add("x", "claude", session="没有这个zz")
+_pp = TK.prompt(_ct1 | {"kind": "claude"}, 0)
+results.append(ok("现在就停着" in _a2 and "没找到" in _a3 and "「做完的」" in TK.listing() and TK.pop_due() == [] and "不打扰" in _pp and "run00001"[:8] in _pp
+                  and not CL.busy("没有这个对话"), "等一个已经停着的对话：说清楚要等它再动起来；找不到就说没做成；记录没了算停下"))
+TK.FILE.unlink() if _tfc is None else TK.FILE.write_text(_tfc)
 CL.pid_of, CL.children = _old_pid, _old_kids
+# 对话对应哪个进程：id 在命令行里、在环境变量的参数里都认；新开的对话没写 id，按工作目录认
+_u1, _u2 = "11111111-aaaa-4bbb-8ccc-000000000001", "22222222-aaaa-4bbb-8ccc-000000000002"
+_ids = [CL._SESSION_ARG.search(x).group(1).decode() for x in (f"claude\0--resume={_u1}\0".encode(), f"claude\0--session-id\0{_u1}".encode(),
+                                                               f'CLAUDE_CODE_ARGS_FROM_ENV=["-p","--resume={_u1}"]'.encode())]
+_old_cl, _old_dk = CL._claudes, CL.desktop
+CL._claudes = lambda: [(11, _u1, "/a"), (12, "", "/b")]
+CL.desktop = lambda: {_u2: {"cwd": "/b"}, "x": {"cwd": "/a"}}
+results.append(ok(_ids == [_u1] * 3 and CL.pid_of(_u1) == 11 and CL.pid_of(_u2) == 12 and CL.pid_of("x") == 0, "认得出哪个进程在跑这个对话（桌面端把参数挪进环境变量以后也认得）"))
+CL._claudes, CL.desktop = _old_cl, _old_dk
 _bcl = B.Brain(client=Fake([resp([call("s1", "claude_sessions", {"action": "read", "session": "MV"})], "tool_use"), resp([text("在做第 4 场")], "end_turn")]))
 _bcl.ask("Claude 那边做到哪了")
 results.append(ok("都渲染完了" in _bcl.client.seen[1]["messages"][-1]["content"][0]["content"] and "claude_sessions" in B.ABILITIES
@@ -591,6 +646,28 @@ _sd2 = B.Brain(client=Fake([resp([call("d2", "write_memory", {"name": "user-pet"
                             resp([text("记下啦，你家有只猫")], "end_turn")]))
 _sd2.ask("我养了一只猫")
 results.append(ok(len(_sd2.client.seen) == 2, "真的记了就不核对、不多调一次"))
+# 答应的是等一件事发生：没人盯着就核对出来，有任务在盯着、问句、替软件说的不算
+_wcases = [("渲完有消息我再叫你。", set(), ["watch"]), ("要是它停下来等你拍板，我再告诉你。", set(), ["watch"]), ("它剪出第一版我再告诉你。", set(), ["watch"]),
+           ("好呀，渲好了我就告诉你。", set(), ["watch"]), ("等它回了我再告诉你它怎么说。", {"claude_sessions", "look_screen"}, ["watch"]),
+           ("有动静我再叫你。", {"schedule_task"}, []), ("要是你想让我盯着，好了我再叫你。", set(), []), ("有动静我再叫你，好不好？", set(), []),
+           ("刚才渲好了我就告诉你了。", set(), []), ("等你有空了再说。", set(), []), ("有件事我就跟你说实话吧。", set(), [])]
+_wbad = [(t, [c[0] for c in SD.claims(t, u)]) for t, u, want in _wcases if [c[0] for c in SD.claims(t, u)] != want]
+results.append(ok(not _wbad and SD.claims("有动静我再叫你。", set(), watched=True) == [], f"说到做到：「好了我再叫你」没设任务去盯就核对出来 {_wbad or ''}"))
+_tf = TK.FILE.read_text() if TK.FILE.exists() else None
+TK._save([])
+_sd4 = B.Brain(client=Fake([resp([text("它还在渲，渲完有消息我再叫你。")], "end_turn"),
+                            resp([call("d4", "schedule_task", {"what": "看 Claude 渲完没有", "kind": "interval", "minutes": 5})], "tool_use"),
+                            resp([text("嗯，我盯着呢")], "end_turn"), resp([text("还没好，有动静我再叫你。")], "end_turn")]))
+_sd4.ask("帮我看一下进度，有消息叫我", channel="phone")
+_t4 = TK._load()
+_sd4.ask("还没好吗")
+results.append(ok(len(_t4) == 1 and _t4[0]["kind"] == "interval" and _t4[0].get("from") == "phone" and TK.watching() and len(_sd4.client.seen) == 4
+                  and f"cancel_task {_t4[0]['id']}" in TK.prompt(_t4[0], 0),
+                  "答应了盯进度：补设一个隔几分钟看的任务（到点回手机），已经在盯着就不再核对；到点的提示说了等到就取消"))
+TK._save([{"id": "o1", "kind": "once", "what": "看一眼", "next_run": "2026-01-01 08:00"}]); TK._inflight.add("o1")
+results.append(ok(not TK.watching(), "正在跑的那次一次性任务不算有人盯着（跑完就没了）"))
+TK._inflight.discard("o1")
+TK.FILE.unlink() if _tf is None else TK.FILE.write_text(_tf)
 # 调了但没成（设提醒报错）：不算做了，照样核对出来
 _sd3 = B.Brain(client=Fake([resp([call("d3", "schedule_task", {"prompt": "叫对方起床"})], "tool_use"),
                             resp([text("好，明天早上八点我叫你起床")], "end_turn"), resp([text("刚才没设上，我再试试")], "end_turn")]))

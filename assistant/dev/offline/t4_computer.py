@@ -254,7 +254,7 @@ class FakeTG(TG.Telegram):
         super().__init__(m, "x")
         self.calls = []
         self.out = type("Q", (), {"put": lambda _q, job: job[0](*job[1])})()   # 发送不排队，直接做
-    def api(self, method, data=None, files=None, timeout=20):
+    def api(self, method, data=None, files=None, timeout=20, tries=4):
         self.calls.append((method, data or {}, files))
         return {"message_id": len(self.calls)} if method == "sendMessage" else {}
 
@@ -311,6 +311,39 @@ bot.shot(b"jpg", "当前窗口：Chrome")
 results.append(ok([c[1].get("text") for c in bot.calls if c[0] == "sendMessage"] == ["⏰ 该喝水啦"]
                   and bot.calls[-1][0] == "sendPhoto" and bot.calls[-1][2]["photo"][1] == b"jpg",
                   "Telegram：定时提醒只在对方不在电脑前时发过去；截图发成图片"))
+
+# 边想边出字：草稿一直是同一个 id、去掉标记；字没变不重发；正式的话发出去后排着的草稿作废；停止按钮只认现在这条
+bot.calls.clear(); TG.DRAFT_EVERY = 0
+_put, _jobs = bot.out, []
+bot.out = NS(put=_jobs.append)
+def _flush():
+    while _jobs: _f, _a = _jobs.pop(0); _f(*_a)
+bot.on_event({"type": "delta", "text": "好呀，"}, "phone"); bot.on_event({"type": "delta", "text": "我看看〔smi"}, "phone")
+_one_job = len(_jobs); _flush()
+bot.on_event({"type": "delta", "text": "le〕。"}, "phone"); _flush()
+bot.on_event({"type": "message_end"}, "phone"); _flush()
+bot.on_event({"type": "delta", "text": "电脑前的"}, "client"); _flush()
+_dr = [c[1] for c in bot.calls if c[0] == "sendMessageDraft"]
+fm.stops.clear(); _did = _dr[0]["draft_id"]
+bot.handle({"update_id": 5, "stopped_message_generation": {"chat": {"id": 99}, "draft_id": _did}})
+bot.handle({"update_id": 6, "stopped_message_generation": {"chat": {"id": 42}, "draft_id": _did + 1}})
+_no_stop = list(fm.stops)
+bot.handle({"update_id": 7, "stopped_message_generation": {"chat": {"id": 42}, "draft_id": _did}})
+bot.on_event({"type": "delta", "text": "开着 Chrome。"}, "phone")
+bot.on_event({"type": "reply", "text": "开着 Chrome。"}, "phone"); _flush()
+results.append(ok(_one_job == 1 and [d["text"] for d in _dr] == ["好呀，我看看", "好呀，我看看。"] and {d["draft_id"] for d in _dr} == {_did}
+                  and _no_stop == [] and fm.stops == ["client"] and [c[0] for c in bot.calls][-1] == "sendMessage"
+                  and sum(c[0] == "sendMessageDraft" for c in bot.calls) == 2 and bot.draft["id"] != _did,
+                  f"Telegram 边想边出字：同一条草稿越来越长，标记不露出来，正式的话发出去后草稿不再冒出来；停止按钮能停 {[d['text'] for d in _dr]}"))
+_old_api, _tries = bot.api, []
+def _bad_api(method, *a, **k):
+    if method == "sendMessageDraft": _tries.append(k.get("tries")); raise RuntimeError("no drafts")
+    return _old_api(method, *a, **k)
+bot.api = _bad_api; bot.calls.clear()
+for _w in ("一", "二", "三"): bot.on_event({"type": "delta", "text": _w}, "phone"); _flush()
+bot.on_event({"type": "reply", "text": "一二三"}, "phone"); _flush()
+results.append(ok(_tries == [1] and [c[1].get("text") for c in bot.calls if c[0] == "sendMessage"] == ["一二三"], "草稿发不了：只试一次、这轮不再试，正式的话照发"))
+bot.api, bot.out = _old_api, _put
 
 # 服务里手机那轮：不朗读、确认发到手机（不念出来问）、截图发过去、她知道对方在手机上
 tspk = FakeSpeaker()

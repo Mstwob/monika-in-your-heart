@@ -10,10 +10,12 @@ import time
 from typing import Callable
 
 from core import budget
+from hands import browser
 from hands import computer
 from core import job
 from skills import script
 from skills import table
+from skills import tasks
 from mind import memory
 from mind import recall
 from perception import presence
@@ -25,7 +27,9 @@ from perception import senses
 from mind import state
 from core.tools import MEMORY_TOOLS, TOOLS, WEB_SEARCH_TOOL  # noqa: F401  （别的模块和测试用 brain.TOOLS）
 from core.executor import AGAIN_FAIL, AGAIN_SAME, FAIL_NOTE, REPEAT_TOOLS, SELF_TOOLS, add_note, audit, run_tool  # 工具执行和风险判断在 executor.py
-from config import BASE, CHAT_MODEL, CONTEXT_IDLE_RESET, MODEL, PLAN_MODEL, RUNTIME
+from config import BASE, CHAT_MODEL, COMPAT, CONTEXT_IDLE_RESET, MODEL, PLAN_MODEL, RUNTIME
+from core import llm
+from core.llm import make_client  # noqa: F401  （评测和别的模块用 brain.make_client）
 
 HAIKU_EFFORT = __import__("os").environ.get("MONIKA_HAIKU_EFFORT", "medium")  # Haiku 的用心程度（low/medium/high），每次都带思考
 MAX_TOKENS = int(__import__("os").environ.get("MONIKA_MAX_TOKENS", "4096"))  # 一次回答（含思考）最多多少 token；用心程度 max 时 4096 会全用在思考上、一个字说不出来
@@ -111,9 +115,10 @@ REPLAN = True
 
 # 形象窗口上选的模型：default = 照 .env 分工（闲聊 CHAT_MODEL、动手前 PLAN_MODEL、动手的步骤 MODEL）；
 # 选了别的就这一个模型包办整轮（整理记忆仍用 MODEL）。记在 .runtime/model，重启后还用它。
-MODEL_CHOICES = {"default": "", "haiku": "claude-haiku-5-5", "sonnet": "claude-sonnet-5-5",
-                 "opus": "claude-opus-5-5", "fable": "claude-fable-5-2"}
+CLAUDE_CHOICES = {"default": "", "haiku": "claude-haiku-5-5", "sonnet": "claude-sonnet-5-5",
+                  "opus": "claude-opus-5-5", "fable": "claude-fable-5-2"}
 MODEL_LABELS = {"default": "默认", "haiku": "Haiku", "sonnet": "Sonnet", "opus": "Opus", "fable": "Fable"}
+MODEL_CHOICES = {"default": ""} if COMPAT else CLAUDE_CHOICES  # 走 OpenAI 兼容接口时没有这几个 Claude 可换：只有「默认」（照 .env）
 MODEL_FILE = RUNTIME / "model"
 
 
@@ -178,6 +183,7 @@ def turn_context(fresh: bool = False, recalled: str = "", channel: str = "", voi
     if channel == "phone":
         dyn += ("\n\n# 这句话是对方在手机上发来的\n对方现在不在电脑前，看不到电脑屏幕，只能看到你的文字和你截的图（截图会同步到对方手机上）。"
                 "帮对方在电脑上做事照样可以；做完用一两句说清楚结果（打开了什么、看到了什么、成没成）。手机上看，话短一点。"
+                "对方想听、想看的歌和视频，把链接发过去，别在电脑上放：对方不在旁边，电脑突然出声会吓到人（明说在电脑上放的除外）。"
                 "下面「对方现在」里说对方不在电脑前是正常的。")
         if voice_reply:
             dyn += ("\n对方这句是发的语音消息，你的回答会念成语音发回去：像当面说话那样说，口语、短一点（一般不超过三四句），"
@@ -259,22 +265,6 @@ def _noop(*_a, **_k):
     pass
 
 
-def make_client():
-    """Anthropic 客户端，连接留久一点。SDK 默认闲 5 秒就把连接关掉，而两句话之间几乎总是超过 5 秒，
-    于是每一轮都要重新建连接（实测首字 0.75 秒变成 1.6 秒）。留 10 分钟；再配合 Brain.warm 隔一阵碰一下，对面也不会先关。"""
-    import anthropic
-    try:
-        try:
-            import httpx2 as hx
-        except ImportError:
-            import httpx as hx
-        return anthropic.Anthropic(http_client=anthropic.DefaultHttpxClient(
-            limits=hx.Limits(max_connections=20, max_keepalive_connections=10, keepalive_expiry=600)))
-    except Exception as e:  # SDK 换了底层库之类：退回默认的，只是慢一点
-        print(f"(连接保活没配上，用默认的: {e})")
-        return anthropic.Anthropic()
-
-
 class _Turn:
     """一轮里跨步骤要记着的东西（从 Brain._ask 拆出来）。"""
 
@@ -306,15 +296,6 @@ class Brain:
     def __init__(self, emit: Callable = _noop, confirm: Callable[[str], bool] = lambda d: False, client=None):
         self.emit, self.confirm = emit, confirm
         if client is None:
-            import os
-
-            import anthropic
-
-            key = os.environ.get("ANTHROPIC_API_KEY", "")
-            if not key:
-                sys.exit("没有 ANTHROPIC_API_KEY。打开 monika/assistant/.env，把 key 填在 ANTHROPIC_API_KEY= 后面。")
-            if not key.startswith("sk-ant-"):
-                print(f"⚠️ ANTHROPIC_API_KEY 开头是 {key[:7]!r}，官方 key 应该以 'sk-ant-' 开头，可能填错了。")
             client = make_client()
         self.client = client
         self.last_api = 0.0  # 上次用这条连接的时刻（预热用）
@@ -487,7 +468,12 @@ class Brain:
     def _run_turn(self, t: "_Turn", text: str, images: list | None, voice_reply: bool) -> str:
         gap = self._begin_context(t)
         self._open_turn(t, text, images, gap, voice_reply)
-        if (err := self._steps(t)) is not None:
+        try:
+            err = self._steps(t)
+        finally:
+            if t.kind == "self":
+                browser.QUIET.stop()  # 她自己逛完了：那个看不见的浏览器不留着
+        if err is not None:
             return err
         final = self._close_turn(t)
         # 定时任务做完只把那句提醒和她的回答放回和对方的对话；自己做的事记在 state 的"做过的事"里，不放回去
@@ -624,7 +610,8 @@ class Brain:
     def _take_reply(self, t: "_Turn", resp, text_now: str, model: str, quick: bool) -> tuple[str, list]:
         """处理 Claude 这次的回答。返回 ("again", []) 再调一次、("stop", []) 这轮结束、("go", 要执行的工具调用)。"""
         # 重想那次和刚才这次一模一样（同一个 Haiku、同样带思考和用心程度）就不重想：白多一次调用
-        same_again = "haiku" in model and (MODEL_CHOICES[MODEL_KEY] or PLAN_MODEL) == model
+        # 别家的模型里有的没有思考可调（llm.THINKS），同一个模型再想一遍也是一样的
+        same_again = ("haiku" in model or COMPAT and not llm.THINKS) and (MODEL_CHOICES[MODEL_KEY] or PLAN_MODEL) == model
         if REPLAN and quick and not same_again and any(b.type == "tool_use" and b.name in PLAN_TOOLS for b in resp.content):
             # 没想就决定动手了：这次的工具调用不执行、不进历史，下一圈带着思考重新来。应的那一声（"好呀，我去找"）已经说出口，留着
             audit("replan", dropped=[b.name for b in resp.content if b.type == "tool_use"])
@@ -662,7 +649,7 @@ class Brain:
         """说到做到：她说"记下了/到时候提醒你/回头帮你找"，这一轮却没调对应的工具，补一次机会（代码核对，不花钱）。
         补了返回 True（再调一次）。"""
         if (not t.checked and t.kind != "self" and not self.cancel.is_set() and proactive.SKIP not in t.said
-                and step + 1 < t.limit and (found := saydo.claims(t.said, t.used_names))):
+                and step + 1 < t.limit and (found := saydo.claims(t.said, t.used_names, watched=t.kind == "proactive" or tasks.watching()))):
             t.checked, t.before_check = True, t.final
             audit("saydo", found=[f[0] for f in found])
             t.hist.messages.append({"role": "user", "content": [{"type": "text", "text": saydo.nudge(found)}]})
@@ -677,7 +664,7 @@ class Brain:
             out = "没做：你自己找事做的时候不碰对方的窗口、键盘鼠标和命令行，只能用浏览器、搜索、记忆、记录表和 my_wants。"
         else:
             info: dict = {}
-            out = run_tool(c.name, c.input, self.confirm, self.emit, self.cancel, info, channel=t.channel)
+            out = run_tool(c.name, c.input, self.confirm, self.emit, self.cancel, info, channel=t.channel, quiet=t.kind == "self")
             self._turn_tools.append((c.name, bool(info.get("failed"))))
             if not info.get("failed"):  # 说到做到只认成功的：设提醒失败了再说"到时候提醒你"，照样要核对出来
                 t.used_names.add(c.name)
