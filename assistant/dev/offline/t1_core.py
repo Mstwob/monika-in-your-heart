@@ -336,10 +336,12 @@ results.append(ok(any(l.get("refused") and l["name"] == "click" for l in logs), 
 
 # 5e) 预算：按 usage 算钱，超了就不再调 Claude
 from datetime import datetime as _dt
-c = BG.cost(NS(input_tokens=1_000_000, output_tokens=100_000, cache_read_input_tokens=1_000_000,
+c = BG.cost(NS(input_tokens=50_000, output_tokens=5_000, cache_read_input_tokens=50_000,
                server_tool_use=NS(web_search_requests=2)), "claude-haiku-5-5")
-results.append(ok(abs(c - (0.10 + 0.05 + 0.01 + 0.02)) < 1e-9 and BG.cost(NS(input_tokens=1e6, output_tokens=0), "unknown") == 8.0,
+results.append(ok(abs(c - (0.005 + 0.0025 + 0.0005 + 0.02)) < 1e-9 and BG.cost(NS(input_tokens=1e6, output_tokens=0), "unknown") == 8.0,
                   "花费按 Haiku 价格算（缓存读 0.1 倍、搜索每次 1 美分），未知模型按最贵算"))
+results.append(ok(abs(BG.cost(NS(input_tokens=1_000, output_tokens=1_000, cache_read_input_tokens=100_000), "claude-haiku-5-5") - (0.0005 + 0.0025 + 0.005)) < 1e-9
+                  and BG.cost(NS(input_tokens=200_000, output_tokens=0), "claude-sonnet-5-6") == 0.4, "Haiku 的提示超过 10 万 token，整次按贵的那档算；别的模型不分档"))
 BG.LEDGER.unlink(missing_ok=True)
 old = BG.DAILY_BUDGET, BG.TASK_BUDGET
 BG.DAILY_BUDGET, BG.TASK_BUDGET = 0.5, 0.1

@@ -16,13 +16,16 @@ from core import llm
 # 美元 / 百万 token（输入, 输出）。没列出的模型按最贵的算，宁可多算。
 PRICES = {
     "claude-haiku-5-5": (0.10, 0.50),
+    "claude-sonnet-5-6": (2.00, 10.00),
     "claude-sonnet-5-5": (2.00, 10.00),
+    "claude-opus-5-6": (4.00, 20.00),
     "claude-opus-5-5": (4.00, 20.00),
     "claude-fable-5-2": (8.00, 40.00),
 }
 FALLBACK = (8.00, 40.00)
 CACHE_WRITE, CACHE_READ = 1.25, 0.10  # 相对输入价的倍数
-CACHE_READ_PRICE = {"claude-sonnet-5-5": 0.10, "claude-opus-5-5": 0.20, "claude-fable-5-2": 0.20}  # 缓存读价不是 0.1 倍的模型，单独写（美元 / 百万）
+CACHE_READ_PRICE = {"claude-sonnet-5-6": 0.10, "claude-sonnet-5-5": 0.10, "claude-opus-5-6": 0.20, "claude-opus-5-5": 0.20, "claude-fable-5-2": 0.20}  # 缓存读价不是 0.1 倍的模型，单独写（美元 / 百万）
+LONG_PROMPT = {"claude-haiku-5-5": (100_000, 5)}  # 提示（含缓存读写）超过多少 token，这一次的各项单价都乘几倍
 WEB_SEARCH = 0.01                     # 每次联网搜索
 
 # 云端朗读：按各家返回的计费字符数算，人民币换成美元记进同一本账（算在每日总额里）
@@ -44,9 +47,11 @@ def cost(usage, model: str = MODEL) -> float:
     g = lambda k: getattr(usage, k, 0) or 0
     searches = getattr(getattr(usage, "server_tool_use", None), "web_search_requests", 0) or 0
     read = own_read[0] if own_read else CACHE_READ_PRICE.get(model, pin * CACHE_READ)
+    over, times = LONG_PROMPT.get(model, (float("inf"), 1))
+    prompt = g("input_tokens") + g("cache_creation_input_tokens") + g("cache_read_input_tokens")
     return (g("input_tokens") * pin + g("output_tokens") * pout
             + g("cache_creation_input_tokens") * pin * CACHE_WRITE
-            + g("cache_read_input_tokens") * read) / 1e6 + searches * WEB_SEARCH
+            + g("cache_read_input_tokens") * read) * (times if prompt > over else 1) / 1e6 + searches * WEB_SEARCH
 
 
 def _load() -> dict:

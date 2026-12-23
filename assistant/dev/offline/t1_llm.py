@@ -42,7 +42,7 @@ results.append(ok(LM.from_response({"choices": [{"finish_reason": "content_filte
 _old_price = LM.PRICE
 LM.PRICE = (1.0, 2.0, 0.5)
 results.append(ok(abs(BG.cost(_r.usage, "deepseek-chat") - (200 * 1.0 + 20 * 2.0 + 800 * 0.5) / 1e6) < 1e-12
-                  and BG.cost(NS(input_tokens=1e6, output_tokens=0), "claude-haiku-5-5") == BG.PRICES["claude-haiku-5-5"][0], "别家模型：花费按 .env 里填的价算，Claude 的照价目表"))
+                  and abs(BG.cost(NS(input_tokens=1e5, output_tokens=0), "claude-haiku-5-5") - BG.PRICES["claude-haiku-5-5"][0] / 10) < 1e-9, "别家模型：花费按 .env 里填的价算，Claude 的照价目表"))
 LM.PRICE = None
 results.append(ok(BG.cost(NS(input_tokens=1e6, output_tokens=0), "deepseek-chat") == BG.FALLBACK[0], "别家模型：没填价按最贵的算"))
 LM.PRICE = _old_price
