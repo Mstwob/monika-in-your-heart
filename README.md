@@ -6,6 +6,8 @@ https://github.com/user-attachments/assets/b7c3356e-a8c4-444f-b675-ce4db58b1935
 <sub>视频里的形象是作者自己用的同人角色（非官方同人作品，与 Team Salvato 无关），仓库自带的是占位形象。
 The character in the video is the author's personal fan-art avatar (unofficial, not affiliated with Team Salvato); the repo ships a placeholder.</sub>
 
+**Author / 作者**: [Mstwob](https://github.com/Mstwob), developed with Claude · **License / 许可证**: [GPL-3.0-only](LICENSE)
+
 **[中文说明](#中文说明)** · English below
 
 Monika is a long-running, local-first AI companion built on Claude. One personality, no mode switching:
@@ -107,7 +109,30 @@ This is a personal project. The assistant can run shell commands and control you
 `core/executor.py` (`RISKY_RE`, `SECRET_RE`), `core/sandbox.py` and `prompts/abilities.md` before trusting it with your machine.
 Shell commands run inside a bubblewrap sandbox when `bwrap` is installed (secrets hidden, code read-only, no Wayland/D-Bus/Hyprland
 sockets); without `bwrap` they run directly and only the regex checks apply.
-It is not affiliated with Anthropic. MIT licensed.
+It is not affiliated with Anthropic.
+
+## Attribution and license
+
+Copyright © 2026 Mstwob.
+
+This program is free software, released under the [GNU General Public License, version 3 only](LICENSE) (GPL-3.0-only).
+It comes with no warranty, to the extent permitted by applicable law.
+
+You may use, modify and redistribute it, including commercially. When you redistribute it, modified or not, you must:
+
+1. preserve the copyright, license and no-warranty notices;
+2. state that you modified it, with the date of the change, if you did;
+3. provide the complete corresponding source code under GPL-3.0.
+
+Distributing an installer without the corresponding source code, or a valid offer or clear directions for obtaining it, does not comply with the license.
+
+**Suggested attribution** for videos, articles and download pages. The license does not require attribution in a video; it is requested as a courtesy:
+
+> Based on Monika in your heart by Mstwob (GPL-3.0): https://github.com/Mstwob/monika-in-your-heart
+
+**Earlier versions.** Versions published in this repository before the change to GPL-3.0 were released under the MIT License and remain available under those terms.
+
+**Demo video.** The demo video is not part of the source code and is not covered by either license. Please obtain the author's permission before re-uploading it.
 
 ---
 
@@ -214,4 +239,26 @@ cd assistant
 
 ### 提醒
 她能执行命令、操作键盘鼠标。危险操作由代码要求确认，但用之前请先看看 `core/executor.py` 里的风险判断（`RISKY_RE`、`SECRET_RE`）和 `core/sandbox.py`。装了 `bwrap` 时她的命令在沙箱里跑（看不到密钥、改不了代码、没有在外面执行东西的通道）；没装就直接跑，只剩正则检查。
-个人项目，与 Anthropic 无关。MIT 许可。
+个人项目，与 Anthropic 无关。
+
+### 署名与许可证
+
+Copyright © 2026 Mstwob。
+
+本程序是自由软件，依据 [GNU 通用公共许可证第 3 版](LICENSE)（GPL-3.0-only）发布。在适用法律允许的范围内，本程序不提供任何担保。
+
+你可以使用、修改和再分发本程序，包括商业用途。再分发原版或修改版时，须遵守以下条件：
+
+1. 保留版权、许可证与无担保声明；
+2. 如有修改，标明已作修改及修改日期；
+3. 依 GPL-3.0 提供完整的对应源代码。
+
+仅分发安装包，而不提供对应源代码、有效的书面提供承诺或明确的获取方式，不符合许可证要求。
+
+**建议署名**（适用于视频、文章和下载页面。许可证不强制要求在视频中署名，此处为作者的请求）：
+
+> 基于 Mstwob 的 Monika in your heart（GPL-3.0）：https://github.com/Mstwob/monika-in-your-heart
+
+**历史版本**：本仓库在改用 GPL-3.0 之前发布的版本采用 MIT 许可证，仍可依原条款使用。
+
+**演示视频**：演示视频不属于源代码，不适用上述许可证。转载前请先取得作者许可。

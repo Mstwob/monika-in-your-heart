@@ -4,7 +4,7 @@
 # 这里写的是最低版本，给想二次开发的人看依赖关系（pip install -e . 也能装，但包名很通用，只建议装进单独的 venv）。
 
 [build-system]
-requires = ["setuptools>=69"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -12,6 +12,7 @@ name = "monika-in-your-heart"
 version = "0.1.0"
 description = "跑在 Linux 桌面上的 AI 伴侣兼助理：长期记忆、实时语音、读屏、操作电脑、主动开口"
 requires-python = ">=3.12"
+license = "GPL-3.0-only"
 authors = [{ name = "Mstwob" }, { name = "Claude" }]
 dependencies = [
     "anthropic>=2.16",   # 调 Claude
