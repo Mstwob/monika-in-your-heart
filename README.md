@@ -8,6 +8,16 @@ The character in the video is the author's personal fan-art avatar (unofficial, 
 
 **Author / 作者**: [Mstwob](https://github.com/Mstwob), developed with Claude · **License / 许可证**: [GPL-3.0-only](LICENSE)
 
+> **关于本仓库**
+> 本项目于 2026 年 12 月 14 日首次公开。由于旧版仓库的代码涉及被他人使用的问题，作者已将原仓库转为私有存档，并以原名称重新建立本仓库。
+> 本仓库提供截至 2026 年 12 月 23 日的版本，保留此前的提交记录，现采用 GPL-3.0 许可证。此后开发的功能不包含在内。使用或再分发时，请遵守许可证并保留作者署名。
+>
+> **About this repository**
+> This project was first published on December 14, 2026. Because of an issue involving the use of the earlier repository's code by others,
+> the author has made the original repository a private archive and re-created this one under the same name.
+> It provides the version as of December 23, 2026, with the commit history up to that point, now under GPL-3.0. Features developed later are not included.
+> If you use or redistribute it, please comply with the license and keep the author's attribution.
+
 **[中文说明](#中文说明)** · English below
 
 Monika is a long-running, local-first AI companion built on Claude. One personality, no mode switching:
